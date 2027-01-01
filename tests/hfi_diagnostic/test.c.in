@@ -48,6 +48,7 @@ void mcpwm_foc_diag_abort(void);
 #ifdef HW_HFI_BENCH
 #include "motor/bench_guard.h"
 #include "motor/bench_drift.h"
+#include "motor/bench_spikes.h"
 #include "comm/bench_filter.h"
 #undef HW_HFI_BENCH
 #undef IS_DRV_FAULT
@@ -187,6 +188,19 @@ int main(void) {
 	cfg.foc_hfi_amb_current=MCCONF_FOC_HFI_AMB_CURRENT;
 	cfg.foc_hfi_voltage_start=MCCONF_FOC_HFI_VOLTAGE_START;
 	assert(bench_limits(&cfg) && APPCONF_APP_TO_USE==APP_UART && MCCONF_FOC_OFFSETS_CAL_MODE==0);
+	static spike_log log;
+	for (unsigned i=0;i<ZERO_N+ZERO_BLOCK;i++) {
+		int b=(i==124 || i==125 || i==ZERO_N-1)?2019:2059;
+		spike_step(&log,ZERO_BEGIN+i*4/5,0xfffffff0U+i*1120,true,i==0?2078:2048,b);
+	}
+	assert(log.complete && log.samples==12500 && log.hits==4 && !log.rejected);
+	assert(log.min_dt==1120 && log.max_dt==1120 && log.events[3].time==12499*1120);
+	assert(log.events[0].index==0 && log.events[1].index==124 && log.events[2].index==125);
+	assert(log.events[3].index==12499 && log.events[3].sum_b==2059*125-40);
+	memset(&log,0,sizeof(log));
+	for (unsigned i=0;i<ZERO_N+ZERO_BLOCK;i++)
+		spike_step(&log,ZERO_BEGIN+i*4/5,i*1120,i!=17,2048,i%2?2100:2010);
+	assert(log.complete && log.hits==ZERO_N && log.rejected==1);
 	static bench_drift drift;
 	for (unsigned i=0;i<750010;i++) {
 		drift_step(&drift,1234+i*4/5,i!=0,2049,2059,11,i>=4650,i>=12500);

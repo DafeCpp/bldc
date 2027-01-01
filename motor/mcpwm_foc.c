@@ -44,6 +44,8 @@
 #ifdef HW_HFI_BENCH
 #include "bench_guard.h"
 #include "bench_drift.h"
+#include "bench_spikes.h"
+static volatile spike_log spikes;
 _Static_assert(CH_CFG_ST_FREQUENCY == 10000, "drift time base");
 static volatile bench_drift drift;
 static volatile bench_zero bench_adc;
@@ -377,6 +379,7 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 	m_dccal_done = false;
 	bench_adc = (bench_zero){0};
 	memset((void*)&drift, 0, sizeof(drift));
+	memset((void*)&spikes, 0, sizeof(spikes));
 #endif
 
 	memset((void*)&m_motor_1, 0, sizeof(motor_all_state_t));
@@ -712,6 +715,21 @@ bool mcpwm_foc_is_dccal_done(void) {
 }
 
 #ifdef HW_HFI_BENCH
+bool mcpwm_foc_bench_spike(unsigned index, uint32_t words[8]) {
+	if (!spikes.complete) return false;
+	if (index == 0xffff) {
+		const uint32_t header[] = {spikes.samples, spikes.hits, SPIKE_CAP, spikes.rejected,
+			spikes.last - spikes.first, spikes.min_dt, spikes.max_dt, TIM5_TICKS_PER_US};
+		memcpy(words, header, sizeof(header));
+	} else {
+		if (index >= SPIKE_CAP || index >= spikes.hits) return false;
+		spike_event e = spikes.events[index];
+		const uint32_t row[] = {e.index, e.time, e.a, e.b, e.sum_a, e.sum_b, ZERO_BLOCK, 24};
+		memcpy(words, row, sizeof(row));
+	}
+	return true;
+}
+
 bool mcpwm_foc_bench_drift(unsigned index, uint32_t words[BENCH_DRIFT_WORDS]) {
 	if (index >= DRIFT_WINDOWS) return false;
 	utils_sys_lock_cnt();
@@ -3416,6 +3434,9 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 				(TIM1->CCMR2 & 0x73) == 0x40;
 		uint32_t now = chVTGetSystemTimeX();
 		uint32_t ticks = drift.end ? now - drift.start : 0;
+		if (!spikes.complete) {
+			spike_step(&spikes, ticks, timer_time_now(), idle, curr0, curr1);
+		}
 		if (!m_dccal_done && bench_zero_step(&bench_adc, ticks, idle, curr0, curr1, state_now->v_bus)) {
 			conf_now->foc_offsets_current[0] = bench_offset(bench_adc.a);
 			conf_now->foc_offsets_current[1] = bench_offset(bench_adc.b);
