@@ -194,6 +194,13 @@ int main(void) {
 	assert(!bench_zero_step(&z,true,2048,2070,11.4f) && !z.count);
 	for(int i=0;i<4608;i++) assert(bench_zero_step(&z,true,2048,2059,11.4f)==(i==4607));
 	assert(z.a/512==2048 && z.b/512==2059);
+	assert(z.idle_fail==4608 && z.bus_fail==1 && z.range_fail==1 && z.noise_fail==1);
+	assert(z.count==4608 && z.peak==4608 && z.samples==4608+2+4101+4608);
+	z=(bench_zero){0};
+	for(int i=0;i<4608;i++) {
+		assert(bench_zero_step(&z,true,2048,2048,11.0f)==(i==4607));
+	}
+	assert(z.count==4608 && z.a/512==2048 && z.b/512==2048);
 #define REPL(expr) bench_packet(COMM_LISP_REPL_CMD,(const unsigned char*)(expr),sizeof(expr))
 	assert(REPL("(hfi-measure 1 0.1 0.2)"));
 	assert(REPL("(hfi-trace-tim1 0 0)"));

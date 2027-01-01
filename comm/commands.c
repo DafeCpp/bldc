@@ -211,6 +211,20 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	len--;
 
 #ifdef HW_HFI_BENCH
+	// Read-only bench status. Never dispatch custom data to user applications.
+	if (packet_id == COMM_CUSTOM_APP_DATA) {
+		if (reply_func == comm_usb_send_packet && len == 4 && !memcmp(data, "ZC01", 4)) {
+			uint32_t words[BENCH_ZERO_WORDS];
+			unsigned char response[5 + sizeof(words)] = {COMM_CUSTOM_APP_DATA, 'Z', 'C', '0', '1'};
+			int32_t pos = 5;
+			mcpwm_foc_bench_zero_status(words);
+			for (unsigned i = 0; i < BENCH_ZERO_WORDS; i++) {
+				buffer_append_uint32(response, words[i], &pos);
+			}
+			reply_func(response, pos);
+		}
+		return;
+	}
 	// Abort bypasses the REPL rate limit. An update inhibits all starts until reset.
 	if (packet_id == COMM_MOTOR_ESTOP || (packet_id == COMM_LISP_REPL_CMD &&
 			len == sizeof("(hfi-measure-abort)") && !memcmp(data, "(hfi-measure-abort)", len))) {

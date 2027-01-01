@@ -43,7 +43,7 @@
 #include "foc_math.h"
 #ifdef HW_HFI_BENCH
 #include "bench_guard.h"
-static bench_zero bench_adc;
+static volatile bench_zero bench_adc;
 static volatile bool bench_updating;
 static volatile bool bench_estop;
 #endif
@@ -706,6 +706,25 @@ mc_control_mode mcpwm_foc_control_mode(void) {
 bool mcpwm_foc_is_dccal_done(void) {
 	return m_dccal_done;
 }
+
+#ifdef HW_HFI_BENCH
+void mcpwm_foc_bench_zero_status(uint32_t words[BENCH_ZERO_WORDS]) {
+	utils_sys_lock_cnt();
+	bench_zero z = bench_adc;
+	uint32_t flags = m_init_done | (m_dccal_done << 1) | (bench_updating << 2) |
+			((m_motor_1.m_state == MC_STATE_OFF) << 3) |
+			((m_motor_1.m_pwm_mode == FOC_PWM_DISABLED) << 4) | (!!IS_DRV_FAULT() << 5);
+	float a = m_motor_1.m_currents_adc[0], b = m_motor_1.m_currents_adc[1];
+	float bus = m_motor_1.m_motor_state.v_bus;
+	uint32_t ccer = TIM1->CCER, ccmr1 = TIM1->CCMR1, ccmr2 = TIM1->CCMR2;
+	utils_sys_unlock_cnt();
+	const uint32_t values[] = {flags, z.samples, z.count, z.peak, z.idle_fail,
+		z.bus_fail, z.range_fail, z.noise_fail, z.last_a, z.last_b, z.last_bus * 1000,
+		z.a, z.b, a, b, bus * 1000, ccer, ccmr1, ccmr2};
+	_Static_assert(sizeof(values) == BENCH_ZERO_WORDS * sizeof(uint32_t), "zero packet");
+	memcpy(words, values, sizeof(values));
+}
+#endif
 
 /**
  * Get the current motor used in the mcpwm ISR
