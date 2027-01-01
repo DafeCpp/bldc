@@ -54,6 +54,8 @@ def main():
         for _ in range(12):
             row = decode(read(link, 36, b"ZC03"), read(link, 14))
             print(json.dumps(row), flush=True)
+            if row["failed"]:
+                raise SystemExit("Calibration rejected for this boot. HFI inhibited.")
             if row["verified"]:
                 return
             time.sleep(0.4)
