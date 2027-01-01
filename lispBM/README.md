@@ -1625,23 +1625,31 @@ bound physical peaks. A zero regen limit cannot prevent all reverse energy.
 
 The bench measures passive current offsets with PWM disabled. Time zero
 is the first initialized FOC ADC callback. After at least 4096 consecutive
-qualified settling samples it uses exactly the 12500 samples in [2,3) s.
+qualified settling samples it checks all 12500 samples in [2,3) s.
 Each sample requires idle TIM1 mode bits, no queued duty, a healthy driver,
 10.5–12.6 V and both raw readings within 64 counts of 2048. Each of 100
 blocks of 125 must have nonzero population variance at most 36 counts
-squared, with no sample further than 24 counts from its block mean.
+squared, including discarded blocks. One deviation strictly above 24
+counts in magnitude from a block mean discards that block for both
+channels. At most three nonadjacent blocks may be discarded, leaving
+at least 12125 pairs. Two excursions in one block (including both
+channels at one index), or a stuck channel masked by a spike, fail
+the window.
 Block means must span at most 3 counts per channel. If settling is
 incomplete at 2 s, a window check fails, or the sample count is wrong,
 HFI stays inhibited until reboot. No automatic retry.
 
 Use `python3 tests/hfi_diagnostic/bench_zero.py --commit <firmware-commit>`.
-ZC03 reports integer sums, peak variances, mean spans and deviations.
-Flag bit 6 indicates a failed window. Only ZC03 readers should verify
-the new 12500-sample offsets. Legacy ZC01/02 requests return the same
-field layout with the new counts. The default configuration response
-copies live offsets. For independent sum and timing checks use
-`python3 tests/hfi_diagnostic/bench_drift.py --commit <firmware-commit> boot.csv`.
-It compares the totals of four 250 ms windows with the calibration sums.
+ZC04 reports sums of retained pairs, peak statistics across all blocks,
+the number of exclusions, three zero-based block slots and both excluded
+sums. Flag bit 6 indicates a failed window. Legacy responses do not
+provide the retained denominator. Run the following from the repo root
+with the matching commit and a fresh output name per boot.
+
+- `python3 tests/hfi_diagnostic/bench_spikes.py --commit <firmware-commit> boot.json`
+  verifies excluded indices and sums against the independent event log.
+- `python3 tests/hfi_diagnostic/bench_drift.py --commit <firmware-commit> boot.csv`
+  compares the four 250 ms windows with retained plus excluded sums.
 
 Earlier measurements with the original timing follow.
 

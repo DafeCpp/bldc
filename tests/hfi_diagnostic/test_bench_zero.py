@@ -28,6 +28,19 @@ class BenchZeroTest(unittest.TestCase):
             packet = b"ZC03" + struct.pack(">25I", *self.words)
             self.assertEqual(decode(packet, self.conf)["verified"], ok)
 
+    def test_exclusions(self):
+        self.words[1:4] = [37500, 12500, 12500]
+        self.words[11:13] = [2048*12250, 2059*12250]
+        self.words[24] = 45*64
+        struct.pack_into(">2f", self.conf, 280, 2048, 2059)
+        for blocks in ([0, 99], [1, 2], [4, 4], [3, 100]):
+            packet = b"ZC04" + struct.pack(">31I", *self.words, 2, *blocks, 0, 512000, 514750)
+            if blocks == [0, 99]:
+                self.assertTrue(decode(packet, self.conf)["verified"])
+            else:
+                with self.assertRaises(ValueError):
+                    decode(packet, self.conf)
+
     def test_bad_status(self):
         for index, value in [(0, 25), (2, 4607), (10, 10499), (11, 1049271),
                              (16, 0x555), (19, 0), (20, 36*4096+1),

@@ -226,7 +226,7 @@ int main(void) {
 			} else {
 				if(bad==0) b=2059;
 				if(bad==1) a=2048+7*jitter;
-				if(bad==2 && n==0) b=2085;
+				if(bad==2 && n<2) b=2090;
 				if(bad==3) a+=n/1000;
 				if(bad==4 && n==12499) a=2113;
 				if(bad==5 && n==9000) idle=false;
@@ -240,9 +240,34 @@ int main(void) {
 			assert(z.failed && !bench_zero_step(&z,30001,true,2048,2059,11));
 		} else {
 			assert(z.samples==37500 && z.count==12500 && !z.failed);
-			assert(bench_offset(z.a)==2048 && bench_offset(z.b)==2059);
+			assert(bench_offset(z.a,0)==2048 && bench_offset(z.b,0)==2059);
 			assert(z.a==2048*12500 && z.b==2059*12500);
 		}
+	}
+	// Isolated, repeated, boundary, excessive and simultaneous peaks.
+	for (int mode=0;mode<9;mode++) {
+		bench_zero z={.settled=4096};
+		unsigned sa=0, sb=0;
+		for (unsigned i=0;i<ZERO_N;i++) {
+			int a=2048+(i%2), b=2059-(i%2);
+			if (i==124 || i==3459 || i==12499) b-=40;
+			if (mode==1 && i==125) a+=32;
+			if (mode==2 && i==201) b-=30;
+			if (mode==3 && i==4000) b-=31;
+			if (mode==4 && i==123) b+=30;
+			if (mode==5 && i==124) a+=30;
+			if (mode==6 && i<124) b=2059;
+			if (mode==7 && i==123) b=2019;
+			if (mode==8 && i>=5000) b+=5;
+			if (i/125!=0 && i/125!=27 && i/125!=99) { sa+=a; sb+=b; }
+			assert(!bench_zero_step(&z,ZERO_BEGIN+i*4/5,true,a,b,11));
+		}
+		assert(bench_zero_step(&z,ZERO_END,true,2048,2059,11)==(mode==0));
+		if (!mode) {
+			assert(z.dropped==3 && z.blocks[0]==0 && z.blocks[1]==27 && z.blocks[2]==99);
+			assert(sa==z.a && sb==z.b && z.count==12500);
+			assert(fabs(bench_offset(z.a,3)-sa/12125.0)<0.00013);
+		} else assert(z.failed);
 	}
 #define REPL(expr) bench_packet(COMM_LISP_REPL_CMD,(const unsigned char*)(expr),sizeof(expr))
 	assert(REPL("(hfi-measure 1 0.1 0.2)"));

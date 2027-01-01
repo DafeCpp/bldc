@@ -761,7 +761,8 @@ void mcpwm_foc_bench_zero_status(uint32_t words[BENCH_ZERO_WORDS]) {
 		z.channel[0].max_var * 4096, z.channel[1].max_var * 4096,
 		(z.channel[0].max_mean - z.channel[0].min_mean) * 64,
 		(z.channel[1].max_mean - z.channel[1].min_mean) * 64,
-		z.channel[0].max_dev * 64, z.channel[1].max_dev * 64};
+		z.channel[0].max_dev * 64, z.channel[1].max_dev * 64,
+		z.dropped, z.blocks[0], z.blocks[1], z.blocks[2], z.removed_a, z.removed_b};
 	_Static_assert(sizeof(values) == BENCH_ZERO_WORDS * sizeof(uint32_t), "zero packet");
 	memcpy(words, values, sizeof(values));
 }
@@ -3438,8 +3439,8 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 			spike_step(&spikes, ticks, timer_time_now(), idle, curr0, curr1);
 		}
 		if (!m_dccal_done && bench_zero_step(&bench_adc, ticks, idle, curr0, curr1, state_now->v_bus)) {
-			conf_now->foc_offsets_current[0] = bench_offset(bench_adc.a);
-			conf_now->foc_offsets_current[1] = bench_offset(bench_adc.b);
+			conf_now->foc_offsets_current[0] = bench_offset(bench_adc.a, bench_adc.dropped);
+			conf_now->foc_offsets_current[1] = bench_offset(bench_adc.b, bench_adc.dropped);
 			m_dccal_done = true;
 		}
 		drift_step(&drift, now, idle, curr0, curr1, state_now->v_bus,

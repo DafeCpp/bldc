@@ -29,7 +29,7 @@
 bool mcpwm_foc_bench_spike(unsigned index, uint32_t words[8]);
 enum { BENCH_DRIFT_WORDS = 11 };
 bool mcpwm_foc_bench_drift(unsigned index, uint32_t words[BENCH_DRIFT_WORDS]);
-enum { BENCH_ZERO_V1_WORDS = 19, BENCH_ZERO_WORDS = 25 };
+enum { BENCH_ZERO_V1_WORDS = 19, BENCH_ZERO_V3_WORDS = 25, BENCH_ZERO_WORDS = 31 };
 void mcpwm_foc_bench_zero_status(uint32_t words[BENCH_ZERO_WORDS]);
 bool mcpwm_foc_bench_begin_update(bool erase);
 bool mcpwm_foc_bench_updating(void);

@@ -31,7 +31,7 @@ def runs(events):
 def capture(link, commit):
     link.identify(commit)
     require(read(link, 0)[26:].startswith(b'HFI_BENCH\0'), 'Not bench firmware')
-    z = decode(read(link, 36, b'ZC03'), read(link, 14))
+    z = decode(read(link, 36, b'ZC03' if commit == FW else b'ZC04'), read(link, 14))
     require(z['idle_snapshot'], 'Not idle')
     h = packet(link, 65535)
     n, hits, cap, rejected, span, low, high, hz = h
@@ -44,8 +44,13 @@ def capture(link, commit):
         require(not events or (j > events[-1]['index'] and t > events[-1]['ticks']), 'Order')
         da, db = (a*size-sa)/size, (b*size-sb)/size
         require(max(abs(da),abs(db)) > limit, 'Below threshold')
-        events.append(dict(index=j, ticks=t, us=t/hz, a=a, b=b, da=da, db=db))
+        events.append(dict(index=j, ticks=t, us=t/hz, a=a, b=b, da=da, db=db, sa=sa, sb=sb))
     require(packet(link, 65535) == h, 'Changed capture')
+    if 'blocks' in z and z['verified']:
+        require([e['index']//125 for e in events] == z['blocks'], 'Excluded blocks disagree')
+        require(all((abs(e['da'])>24) != (abs(e['db'])>24) for e in events), 'Paired fault')
+        for k in 'ab':
+            require(sum(e['s'+k] for e in events) == z['removed_'+k], 'Block sum mismatch')
     return dict(header=h, status=z, events=events, runs=runs(events))
 
 
