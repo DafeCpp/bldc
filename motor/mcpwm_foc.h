@@ -25,6 +25,11 @@
 #include "foc_math.h"
 #include <stdbool.h>
 
+#ifdef HW_HFI_BENCH
+bool mcpwm_foc_bench_begin_update(bool erase);
+bool mcpwm_foc_bench_updating(void);
+void mcpwm_foc_bench_estop(void);
+#endif
 #ifdef HW_HFI_DIAGNOSTIC
 #include "hfi_diagnostic.h"
 bool mcpwm_foc_diag_start(uint32_t sequence, float voltage, float current);

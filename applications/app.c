@@ -51,6 +51,10 @@ const app_configuration* app_get_configuration(void) {
  * The new configuration to use.
  */
 void app_set_configuration(app_configuration *conf) {
+#ifdef HW_HFI_BENCH
+	if (conf->app_to_use != APP_UART || conf->servo_out_enable ||
+			conf->timeout_msec != 1000 || conf->timeout_brake_current != 0.0f) return;
+#endif
 	bool app_changed = appconf.app_to_use != conf->app_to_use;
 
 	if (!app_changed) {

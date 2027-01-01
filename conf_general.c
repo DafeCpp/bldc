@@ -64,6 +64,13 @@ static bool read_eeprom_var(eeprom_var *v, int address, uint16_t base);
 static bool store_eeprom_var(eeprom_var *v, int address, uint16_t base);
 
 __attribute__((section(".text2"))) void conf_general_init(void) {
+#ifdef HW_HFI_BENCH
+	// Skip EE_Init/page migration and startup writes. The bench uses only RAM defaults.
+	memset((void*)&g_backup, 0, sizeof(g_backup));
+	g_backup.can_id = HW_DEFAULT_ID;
+	g_backup.can_baud = APPCONF_CAN_BAUD_RATE;
+	return;
+#endif
 	// First, make sure that all relevant virtual addresses are assigned for page swapping.
 	memset(VirtAddVarTab, 0, sizeof(VirtAddVarTab));
 
@@ -160,6 +167,9 @@ __attribute__((section(".text2"))) void conf_general_init(void) {
  * app config to get lost.
  */
 __attribute__((section(".text2"))) bool conf_general_store_backup_data(void) {
+#ifdef HW_HFI_BENCH
+	return false;
+#endif
 	mc_interface_ignore_input_both(5000);
 	mc_interface_release_motor_override_both();
 
@@ -374,6 +384,9 @@ __attribute__((section(".text2"))) void conf_general_read_app_configuration(app_
  * A pointer to the configuration that should be stored.
  */
 __attribute__((section(".text2"))) bool conf_general_store_app_configuration(app_configuration *conf) {
+#ifdef HW_HFI_BENCH
+	return false;
+#endif
 	mc_interface_ignore_input_both(5000);
 	mc_interface_release_motor_override_both();
 
@@ -473,6 +486,9 @@ __attribute__((section(".text2"))) void conf_general_read_mc_configuration(mc_co
  * A pointer to the configuration that should be stored.
  */
 __attribute__((section(".text2"))) bool conf_general_store_mc_configuration(mc_configuration *conf, bool is_motor_2) {
+#ifdef HW_HFI_BENCH
+	return false;
+#endif
 	mc_interface_ignore_input_both(5000);
 	mc_interface_release_motor_override_both();
 

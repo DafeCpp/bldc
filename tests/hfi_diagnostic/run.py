@@ -17,7 +17,7 @@ math_src = (root / 'motor/foc_math.c').read_text()
 i = math_src.index('float foc_correct_encoder(')
 blocks = {
     'encoder': math_src[i:math_src.index('\n}', i)+2],
-    'api': section('static volatile hfi_diag_result diag;', '\n#endif'),
+    'api': section('static volatile hfi_diag_result diag;', '\n#endif\n\n/**\n * Switch off all FETs.'),
     'off': section('motor->m_pwm_mode = FOC_PWM_DISABLED;', '\n}'),
     'guard': section('if (mcpwm_foc_diag_active()) {\n\t\tuint32_t us = diag_us();', '\n#endif'),
     'shutdown': section('if (mcpwm_foc_diag_active()) {\n\t\t\ttrace_stop_time', '\n#endif'),
@@ -37,7 +37,9 @@ for key, block in blocks.items():
 with tempfile.TemporaryDirectory() as d:
     Path(d,'ch.h').write_text('typedef uint32_t systime_t;\n')
     exe = Path(d, 'test')
-    subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror','-I',d,
+    for bench in [False, True]:
+        mode = ['-DHW_HFI_BENCH'] if bench else []
+        subprocess.run(['cc',*mode,'-std=c11','-O2','-Wall','-Wextra','-Werror','-I',d,
                     '-I',str(root),'-x','c','-','-lm','-o',str(exe)],
                    input=code,text=True,check=True)
-    subprocess.run([exe],check=True)
+        subprocess.run([exe],check=True)

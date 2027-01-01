@@ -93,12 +93,14 @@ void(*ext_load_callbacks[EXT_LOAD_CALLBACK_LEN])(bool) = {0};
 extern lbm_const_heap_t *lbm_const_heap_state;
 
 void lispif_init(void) {
+#ifndef HW_HFI_BENCH
 	// Do not attempt to start lisp after a watchdog reset, in case lisp
 	// was the cause of it.
 	// TODO: Anything else to check?
 	if (!timeout_had_IWDG_reset() && terminal_get_first_fault() != FAULT_CODE_BOOTING_FROM_WATCHDOG_RESET) {
 		lispif_restart(false, true, true);
 	}
+#endif
 
 #ifdef LBM_USE_TIME_QUOTA
 	lbm_set_eval_time_quota(2000);
@@ -697,6 +699,10 @@ void lispif_stop(void) {
 }
 
 bool lispif_restart(bool print, bool load_code, bool load_imports) {
+#ifdef HW_HFI_BENCH
+	load_code = false;
+	load_imports = false;
+#endif
 	static lbm_string_channel_state_t string_tok_state;
 	static lbm_char_channel_t string_tok;
 

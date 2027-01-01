@@ -45,6 +45,17 @@ static struct {
 } regs = {0x4848,0x6848,0x1111,0x8c38,0xb1,1,6720,0,100,200,300};
 #define TIM1 (&regs)
 void mcpwm_foc_diag_abort(void);
+#ifdef HW_HFI_BENCH
+#include "motor/bench_guard.h"
+#include "comm/bench_filter.h"
+#undef HW_HFI_BENCH
+#undef IS_DRV_FAULT
+#include "hwconf/other/vesc4/hw_410_bench.h"
+#undef IS_DRV_FAULT
+#define IS_DRV_FAULT() fault
+static bool bench_updating, bench_estop;
+#define mc_interface_bench_ready() (!locked)
+#endif
 @encoder@
 @api@
 static void stop_pwm_hw(motor_all_state_t *motor) {
@@ -159,6 +170,63 @@ static void simulate(float a,float b,hfi_diag_status status) {
 	}
 }
 int main(void) {
+#ifdef HW_HFI_BENCH
+	cfg.l_current_max=MCCONF_L_CURRENT_MAX;
+	cfg.l_current_min=MCCONF_L_CURRENT_MIN;
+	cfg.l_abs_current_max=MCCONF_L_MAX_ABS_CURRENT;
+	cfg.l_in_current_max=MCCONF_L_IN_CURRENT_MAX;
+	cfg.l_in_current_min=MCCONF_L_IN_CURRENT_MIN;
+	cfg.l_current_max_scale=cfg.l_current_min_scale=1;
+	cfg.l_battery_cut_start=MCCONF_L_BATTERY_CUT_START;
+	cfg.l_battery_cut_end=MCCONF_L_BATTERY_CUT_END;
+	cfg.l_min_erpm=MCCONF_L_RPM_MIN;
+	cfg.l_max_erpm=MCCONF_L_RPM_MAX;
+	cfg.si_motor_poles=MCCONF_SI_MOTOR_POLES;
+	cfg.si_battery_cells=MCCONF_SI_BATTERY_CELLS;
+	cfg.foc_hfi_amb_current=MCCONF_FOC_HFI_AMB_CURRENT;
+	cfg.foc_hfi_voltage_start=MCCONF_FOC_HFI_VOLTAGE_START;
+	assert(bench_limits(&cfg) && APPCONF_APP_TO_USE==APP_UART && MCCONF_FOC_OFFSETS_CAL_MODE==0);
+	bench_zero z={0};
+	for(int i=0;i<4608;i++) assert(!bench_zero_step(&z,false,2048,2059,11.4f));
+	assert(!bench_zero_step(&z,true,2048,NAN,11.4f) && !z.count);
+	assert(!bench_zero_step(&z,true,2048,2059,10.4f) && !z.count);
+	for(int i=0;i<4100;i++) assert(!bench_zero_step(&z,true,2048,2059,11.4f));
+	assert(!bench_zero_step(&z,true,2048,2070,11.4f) && !z.count);
+	for(int i=0;i<4608;i++) assert(bench_zero_step(&z,true,2048,2059,11.4f)==(i==4607));
+	assert(z.a/512==2048 && z.b/512==2059);
+#define REPL(expr) bench_packet(COMM_LISP_REPL_CMD,(const unsigned char*)(expr),sizeof(expr))
+	assert(REPL("(hfi-measure 1 0.1 0.2)"));
+	assert(REPL("(hfi-trace-tim1 0 0)"));
+	assert(REPL("(print (cons 1234567 (hfi-trace-row 1u32 0)) (cons 1234568 (hfi-trace-info)))"));
+	assert(!REPL("(print (cons 1 (hfi-measure 1 0.1 0.2)))"));
+	assert(!REPL("(hfi-measure 1 0.1 0.2) (set-current 1)"));
+	assert(!REPL("(hfi-trace-info)\0(set-current 1)"));
+	assert(!REPL("(set-current 1)") && !REPL("(conf-set 'l-current-max 20)"));
+	assert(!REPL("(hfi-measure (set-duty 1) 0.1 0.2)"));
+	unsigned char size[]={0,7,255,248}, offset[]={0,0,0,0};
+	assert(bench_update(COMM_ERASE_NEW_APP,size,4) && bench_update(COMM_WRITE_NEW_APP_DATA,offset,388));
+	offset[1]=6;
+	assert(!bench_update(COMM_WRITE_NEW_APP_DATA,offset,5));
+	assert(!mcpwm_foc_bench_begin_update(false));
+	assert(bench_update(COMM_JUMP_TO_BOOTLOADER,NULL,0) && !bench_update(COMM_ERASE_BOOTLOADER,NULL,0));
+	for (int cmd=0;cmd<256;cmd++) {
+		bool ok=bench_packet(cmd,NULL,0);
+		assert(ok==(cmd==COMM_FW_VERSION || cmd==COMM_FW_INFO || cmd==COMM_GET_VALUES ||
+			cmd==COMM_GET_VALUES_SETUP || cmd==COMM_GET_MCCONF || cmd==COMM_GET_MCCONF_DEFAULT ||
+			cmd==COMM_GET_APPCONF || cmd==COMM_GET_APPCONF_DEFAULT || cmd==COMM_ALIVE));
+	}
+	cfg.l_in_current_min=-1; assert(!mcpwm_foc_diag_start(1,.4f,.5f)); cfg.l_in_current_min=0;
+	cfg.l_current_max=60; assert(!mcpwm_foc_diag_start(1,.4f,.5f)); cfg.l_current_max=5;
+	m_dccal_done=false; assert(!mcpwm_foc_diag_start(1,.4f,.5f)); m_dccal_done=true;
+	simulate(1.1f,1,HFI_DIAG_OK);
+	begin(); assert(!mcpwm_foc_bench_begin_update(true)); mcpwm_foc_bench_estop();
+	assert(!mcpwm_foc_bench_begin_update(true)); ended(HFI_DIAG_ABORT);
+	assert(!mcpwm_foc_diag_start(3,.4f,.5f)); bench_estop=false; // simulate power cycle
+	trace_info.errors=2; assert(!mcpwm_foc_diag_start(3,.4f,.5f)); trace_info.errors=0;
+	assert(mcpwm_foc_bench_begin_update(true) && !mcpwm_foc_diag_start(3,.4f,.5f));
+	puts("PASS: fixed profile, passive offsets, command filter, PWM stop, verification and update lock");
+	return 0;
+#endif
 	assert(!mcpwm_foc_diag_start(0,.4f,.5f));
 	assert(!mcpwm_foc_diag_start(1,20,60));
 	assert(!mcpwm_foc_diag_start(1,NAN,.5f));

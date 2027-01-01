@@ -30,6 +30,9 @@
 #include "hw.h"
 #include "mcpwm.h"
 #include "mcpwm_foc.h"
+#ifdef HW_HFI_BENCH
+#include "bench_filter.h"
+#endif
 #include "app.h"
 #include "timeout.h"
 #include "servo_dec.h"
@@ -206,6 +209,23 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	packet_id = data[0];
 	data++;
 	len--;
+
+#ifdef HW_HFI_BENCH
+	// Abort bypasses the REPL rate limit. An update inhibits all starts until reset.
+	if (packet_id == COMM_MOTOR_ESTOP || (packet_id == COMM_LISP_REPL_CMD &&
+			len == sizeof("(hfi-measure-abort)") && !memcmp(data, "(hfi-measure-abort)", len))) {
+		mcpwm_foc_bench_estop();
+		return;
+	}
+	if (bench_update(packet_id, data, len)) {
+		if (reply_func != comm_usb_send_packet || !mcpwm_foc_bench_begin_update(
+				packet_id == COMM_ERASE_NEW_APP)) return;
+	} else if (packet_id == COMM_LISP_REPL_CMD && mcpwm_foc_bench_updating()) {
+		return;
+	} else if (!bench_packet(packet_id, data, len)) {
+		return;
+	}
+#endif
 
 	// The NRF51 ESB implementation is treated like it has its own
 	// independent communication interface.

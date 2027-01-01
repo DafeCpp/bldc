@@ -1605,6 +1605,54 @@ Get FOC estimated motor inductance Henry. Only works while the first HFI is runn
 
 ---
 
+#### HW410 bench firmware
+
+Build **fw_410_bench** separately from fw_410. Verify hardware 410, VESC
+7.00, FW name HFI_BENCH and the commit of the clean image before use.
+The standard target still accepts traction commands. The bench target is
+specific to the two-shunt HW410 and the measured four-pole Surpass 2445 on
+3S. Never use it to drive a vehicle. Disconnect the receiver, UART peers
+and motor with power removed before any update. Verify recovery options
+and back up the original firmware identity, both settings and user code.
+
+Boot uses fixed RAM settings independently of saved settings and CRC.
+It skips EEPROM initialization and configuration writes. Firmware updates
+can still erase settings, LispBM storage and QML. Do not assume persistence.
+The profile uses ±5 A motor current, 5 A input, 0 A requested regeneration,
+±5000 eRPM, battery cutback at 10.5 V and cutoff at 9.9 V. HFI requires
+10.5–12.6 V and retains stricter speed interlocks. Sampled limits cannot
+bound physical peaks. A zero regen limit cannot prevent all reverse energy.
+
+The bench replaces driven calibration with passive sampling while PWM is
+disabled. Both raw channels must remain within 64 counts of 2048 for
+4096 settling samples and 512 averaging samples. A deviation above 8
+counts from the running average resets averaging. Check offsets against
+the known controller and verify voltage independently before any impulse.
+The passive method and timing require validation on hardware.
+
+Only USB and UART (115200) are used. The packet filter accepts telemetry,
+configuration reads, COMM_ALIVE, the literal HFI calls documented below,
+and the tagged read batches from hfi_trace.py. Use a NUL-terminated REPL
+expression, single spaces, positive decimal arguments and no wrappers.
+Saved Lisp scripts do not start. No PPM, CAN, terminal, configuration writes
+or general Lisp expressions. A live heartbeat is required (1000 ms, no
+timeout brake). Ordinary drive commands and active braking are blocked
+even outside capture. A direct hfi-measure-abort or COMM_MOTOR_ESTOP
+inhibits starts until restart, including queued evaluations. Abort bypasses
+the REPL rate limit and returns no REPL value. A trace error also inhibits
+further starts. Keep an independent disconnect available.
+
+For rollback use the verified original **application** image for HW410 via
+direct USB and VESC Tool custom firmware, with CAN forwarding disabled.
+The filter accepts local application erase, ordinary data writes within
+the staging area and bootloader jump, in that order starting with erase.
+VESC Tool uses Heatshrink for the 524280-byte 6.06 image. Do not choose
+bootloader programming, raw LZO packets, CAN broadcast or alternate shunts.
+An update inhibits measurements until reboot. A working bootloader is
+required. After rollback verify firmware ID and both settings against the
+6.06 backup with the motor disconnected. Never write binary 6.06 settings
+to 7.00. For the trace reader use --commit with the bench build hash.
+
 #### hfi-measure (experimental HW410 fork)
 
 Bench only. This command energizes the motor. Zero commanded Iq cannot

@@ -41,6 +41,12 @@
 #include <stdio.h>
 #include "virtual_motor.h"
 #include "foc_math.h"
+#ifdef HW_HFI_BENCH
+#include "bench_guard.h"
+static bench_zero bench_adc;
+static volatile bool bench_updating;
+static volatile bool bench_estop;
+#endif
 #ifdef HW_HFI_DIAGNOSTIC
 #include "app.h"
 #endif
@@ -364,6 +370,10 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 #endif
 
 	m_init_done = false;
+#ifdef HW_HFI_BENCH
+	m_dccal_done = false;
+	bench_adc = (bench_zero){0};
+#endif
 
 	memset((void*)&m_motor_1, 0, sizeof(motor_all_state_t));
 	m_isr_motor = 0;
@@ -486,7 +496,9 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 	CURRENT_FILTER_ON_M2();
 	ENABLE_GATE();
 	DCCAL_OFF();
-#ifdef HW_USE_ALTERNATIVE_DC_CAL
+#ifdef HW_HFI_BENCH
+	// The ADC ISR qualifies passive offsets after initialization. Never drive at boot.
+#elif defined(HW_USE_ALTERNATIVE_DC_CAL)
 	m_dccal_done = true;
 #else
 	if (m_motor_1.m_conf->foc_offsets_cal_mode & (1 << 0)) {
@@ -855,10 +867,36 @@ bool mcpwm_foc_trace_tim1(uint32_t sequence, unsigned index, hfi_tim1 *regs) {
 	return ok;
 }
 
+#ifdef HW_HFI_BENCH
+// Block even a delayed REPL evaluation that raced with the stop packet.
+void mcpwm_foc_bench_estop(void) {
+	utils_sys_lock_cnt();
+	bench_estop = true;
+	mcpwm_foc_diag_abort();
+	utils_sys_unlock_cnt();
+}
+
+bool mcpwm_foc_bench_updating(void) {
+	return bench_updating;
+}
+
+bool mcpwm_foc_bench_begin_update(bool erase) {
+	utils_sys_lock_cnt();
+	bool ok = (erase || bench_updating) && !mcpwm_foc_diag_busy() && m_motor_1.m_state == MC_STATE_OFF &&
+			m_motor_1.m_pwm_mode == FOC_PWM_DISABLED && !m_motor_1.m_duty_next_set;
+	if (ok) bench_updating = true;
+	utils_sys_unlock_cnt();
+	return ok;
+}
+#endif
+
 static bool diag_safe(const motor_all_state_t *motor, float current) {
 	const mc_configuration *c = motor->m_conf;
 	float bus = motor->m_motor_state.v_bus;
 	return m_init_done && m_dccal_done && !IS_DRV_FAULT() &&
+#ifdef HW_HFI_BENCH
+			!bench_estop && !bench_updating && bench_limits(c) &&
+#endif
 			mc_interface_get_fault() == FAULT_CODE_NONE &&
 			!timeout_has_timeout() && !timeout_kill_sw_active() &&
 			timeout_get_timeout_msec() > 0 && timeout_get_brake_current() == 0.0f &&
@@ -893,7 +931,13 @@ bool mcpwm_foc_diag_start(uint32_t sequence, float voltage, float current) {
 			isfinite(motor->m_phase_now_observer) && !motor->m_hfi.ready &&
 			fabsf(RADPS2RPM_f(motor->m_pll_speed)) < 50.0f &&
 			fabsf(RADPS2RPM_f(motor->m_speed_est_fast)) < 50.0f &&
-			diag_safe(motor, current) && !mc_interface_try_input();
+			diag_safe(motor, current) &&
+#ifdef HW_HFI_BENCH
+			mc_interface_bench_ready() && !trace_info.errors &&
+			(!trace_info.sequence || trace_info.verified >= 0);
+#else
+			!mc_interface_try_input();
+#endif
 	hfi_tim1 pre = {0};
 	if (ok) {
 		pre = trace_read_tim1(false, 0);
@@ -2769,7 +2813,12 @@ int mcpwm_foc_hall_detect(float current, uint8_t *hall_table, bool *result) {
  * 1: Success
  *
  */
-#ifndef HW_USE_ALTERNATIVE_DC_CAL
+#ifdef HW_HFI_BENCH
+int mcpwm_foc_dc_cal(bool cal_undriven) {
+	(void)cal_undriven;
+	return -1;
+}
+#elif !defined(HW_USE_ALTERNATIVE_DC_CAL)
 int mcpwm_foc_dc_cal(bool cal_undriven) {
 	// Wait max 5 seconds for DRV-fault to go away
 	int cnt = 0;
@@ -3317,6 +3366,15 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	motor_now->m_currents_adc[1] = curr1;
 	motor_now->m_currents_adc[2] = curr2;
 
+#ifdef HW_HFI_BENCH
+	if (m_init_done && !m_dccal_done && !bench_updating && bench_zero_step(&bench_adc,
+			motor_now->m_state == MC_STATE_OFF && motor_now->m_pwm_mode == FOC_PWM_DISABLED &&
+			!IS_DRV_FAULT(), curr0, curr1, state_now->v_bus)) {
+		conf_now->foc_offsets_current[0] = bench_adc.a / 512;
+		conf_now->foc_offsets_current[1] = bench_adc.b / 512;
+		m_dccal_done = true;
+	}
+#endif
 	// Shift to midpoint using offset (should be close to 2048)
 	curr0 -= conf_now->foc_offsets_current[0];
 	curr1 -= conf_now->foc_offsets_current[1];
@@ -5641,6 +5699,13 @@ static void stop_pwm_hw(motor_all_state_t *motor) {
 }
 
 static void start_pwm_hw(motor_all_state_t *motor) {
+#ifdef HW_HFI_BENCH
+	if (!mcpwm_foc_diag_active() || bench_estop || motor->m_control_mode != CONTROL_MODE_CURRENT ||
+			motor->m_motor_state.iq_target != 0 || !motor->m_cc_was_hfi || bench_updating) {
+		stop_pwm_hw(motor);
+		return;
+	}
+#endif
 	if (motor == &m_motor_1) {
 		TIM_SelectOCxM(TIM1, TIM_Channel_1, TIM_OCMode_PWM1);
 		TIM_CCxCmd(TIM1, TIM_Channel_1, TIM_CCx_Enable);
@@ -5708,6 +5773,10 @@ static void start_pwm_hw(motor_all_state_t *motor) {
 }
 
 static void full_brake_hw(motor_all_state_t *motor) {
+#ifdef HW_HFI_BENCH
+	stop_pwm_hw(motor);
+	return;
+#endif
 	if (motor == &m_motor_1) {
 		TIM_SelectOCxM(TIM1, TIM_Channel_1, TIM_ForcedAction_InActive);
 		TIM_CCxCmd(TIM1, TIM_Channel_1, TIM_CCx_Enable);
