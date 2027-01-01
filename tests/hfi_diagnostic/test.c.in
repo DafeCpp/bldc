@@ -47,6 +47,7 @@ static struct {
 void mcpwm_foc_diag_abort(void);
 #ifdef HW_HFI_BENCH
 #include "motor/bench_guard.h"
+#include "motor/bench_drift.h"
 #include "comm/bench_filter.h"
 #undef HW_HFI_BENCH
 #undef IS_DRV_FAULT
@@ -186,6 +187,19 @@ int main(void) {
 	cfg.foc_hfi_amb_current=MCCONF_FOC_HFI_AMB_CURRENT;
 	cfg.foc_hfi_voltage_start=MCCONF_FOC_HFI_VOLTAGE_START;
 	assert(bench_limits(&cfg) && APPCONF_APP_TO_USE==APP_UART && MCCONF_FOC_OFFSETS_CAL_MODE==0);
+	static bench_drift drift;
+	for (unsigned i=0;i<750010;i++) {
+		drift_step(&drift,1234+i*4/5,i!=0,2049,2059,11,i>=4650,i>=12500);
+	}
+	assert(drift.complete==91 && drift.calibrated==3720 && drift.start==1234);
+	assert(drift.win[0].rejected==1 && drift.win[0].n==624);
+	for (int k=1;k<91;k++) {
+		drift_window w=drift.win[k];
+		unsigned n=k<20?625:k<36?3125:12500;
+		assert(w.n==n && w.sum_a==2049*n && w.sum_b==2059*n);
+		assert(w.square_a==n && w.square_b==121*n && w.mv==11000*n);
+		assert(w.usb==(k>=20?n:0));
+	}
 	bench_zero z={0};
 	for(int i=0;i<4608;i++) assert(!bench_zero_step(&z,false,2048,2059,11.4f));
 	assert(!bench_zero_step(&z,true,2048,NAN,11.4f) && !z.count);

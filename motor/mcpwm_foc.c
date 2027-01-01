@@ -43,6 +43,9 @@
 #include "foc_math.h"
 #ifdef HW_HFI_BENCH
 #include "bench_guard.h"
+#include "bench_drift.h"
+_Static_assert(CH_CFG_ST_FREQUENCY == 10000, "drift time base");
+static volatile bench_drift drift;
 static volatile bench_zero bench_adc;
 static volatile bool bench_updating;
 static volatile bool bench_estop;
@@ -708,6 +711,21 @@ bool mcpwm_foc_is_dccal_done(void) {
 }
 
 #ifdef HW_HFI_BENCH
+bool mcpwm_foc_bench_drift(unsigned index, uint32_t words[BENCH_DRIFT_WORDS]) {
+	if (index >= DRIFT_WINDOWS) return false;
+	utils_sys_lock_cnt();
+	unsigned count = drift.complete;
+	uint32_t start = drift.start, cal = drift.calibrated;
+	drift_window w = {0};
+	if (index < count) w = drift.win[index];
+	utils_sys_unlock_cnt();
+	const uint32_t values[] = {count, start, cal, w.n, w.rejected, w.sum_a, w.sum_b,
+		w.square_a, w.square_b, w.mv, w.usb};
+	_Static_assert(sizeof(values) == BENCH_DRIFT_WORDS * sizeof(uint32_t), "drift packet");
+	memcpy(words, values, sizeof(values));
+	return true;
+}
+
 void mcpwm_foc_bench_zero_status(uint32_t words[BENCH_ZERO_WORDS]) {
 	utils_sys_lock_cnt();
 	bench_zero z = bench_adc;
@@ -3390,14 +3408,18 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 	motor_now->m_currents_adc[2] = curr2;
 
 #ifdef HW_HFI_BENCH
-	if (m_init_done && !m_dccal_done && !bench_updating && bench_zero_step(&bench_adc,
-			motor_now->m_state == MC_STATE_OFF && motor_now->m_pwm_mode == FOC_PWM_DISABLED &&
-			!motor_now->m_duty_next_set && !IS_DRV_FAULT() &&
-			(TIM1->CCER & 0xfff) == 0x111 && (TIM1->CCMR1 & 0x7373) == 0x4040 &&
-			(TIM1->CCMR2 & 0x73) == 0x40, curr0, curr1, state_now->v_bus)) {
-		conf_now->foc_offsets_current[0] = bench_adc.a / 512;
-		conf_now->foc_offsets_current[1] = bench_adc.b / 512;
-		m_dccal_done = true;
+	if (m_init_done && !bench_updating && (!m_dccal_done || drift.complete < DRIFT_WINDOWS)) {
+		bool idle = motor_now->m_state == MC_STATE_OFF && motor_now->m_pwm_mode == FOC_PWM_DISABLED &&
+				!motor_now->m_duty_next_set && !IS_DRV_FAULT() &&
+				(TIM1->CCER & 0xfff) == 0x111 && (TIM1->CCMR1 & 0x7373) == 0x4040 &&
+				(TIM1->CCMR2 & 0x73) == 0x40;
+		if (!m_dccal_done && bench_zero_step(&bench_adc, idle, curr0, curr1, state_now->v_bus)) {
+			conf_now->foc_offsets_current[0] = bench_adc.a / 512;
+			conf_now->foc_offsets_current[1] = bench_adc.b / 512;
+			m_dccal_done = true;
+		}
+		drift_step(&drift, chVTGetSystemTimeX(), idle, curr0, curr1, state_now->v_bus,
+				m_dccal_done, USBD1.state == USB_ACTIVE);
 	}
 #endif
 	// Shift to midpoint using offset (should be close to 2048)
