@@ -1725,6 +1725,50 @@ keeps CEN and MOE set and forces OC1..3 inactive with complementary outputs
 disabled. Register snapshots cannot exclude a transient between observations
 or prove the state of the power switches. Confirm physical switching externally.
 
+##### Download the last trace over USB
+
+Use Python 3.10+ on macOS or Linux. No additional packages are needed.
+Finish the measurement and wait for verification before connecting the reader.
+Keep exclusive control of the bench and close VESC Tool and any other serial client.
+The script sends identification requests and fixed LispBM read expressions
+wrapped in print. It never requests motor control, a measurement, a configuration
+write or a timeout reset. The firmware can initialize LispBM on a REPL request
+and briefly pauses evaluation to submit expressions. Only use this on an idle
+controller with the diagnostic firmware and no other control scripts.
+
+Run from the root of the firmware repository.
+
+```sh
+python3 tests/hfi_diagnostic/hfi_trace.py --usb auto --out build/hfi-run-01
+python3 tests/hfi_diagnostic/hfi_trace.py --input build/hfi-run-01/capture.json --out build/hfi-replay-01
+```
+
+Auto requires exactly one cu.usbmodem or ttyACM device. Alternatively pass the
+USB CDC path. The default firmware check requires HW410 7.00 built from
+9e646dd4ceab62f40a1d8a1c775d498f3b5681f5. For a reviewed compatible rebuild
+supply its full 40-character hash with `--commit`. No firmware installation
+is needed for offline replay. Reading 80 samples takes about 14 seconds.
+The exporter checks the sequence and rereads the summary before saving.
+
+Each new directory contains capture.json, samples.csv, tim1.csv, trace.svg
+and report.json. Existing output directories are refused. Exit 0 means the
+complete trace passes the checks. Exit 1 preserves an unsuccessful measurement
+and lists failed checks. Exit 2 indicates a transport, input or file error.
+The independent tim1_shutdown verdict checks slots 2–5 even for an invalid
+polarity result. It cannot certify physical gate timing or rotor motion.
+
+The host expects 80 samples, 79 writes, 40 pairs, an Id target width of
+2560 ± 80 µs, adjacent FOC timestamps 40–120 µs apart and a first-to-last
+sample span of 6200–6440 µs. These timing tolerances are provisional.
+The report separates Id target duration, first-to-last V7 write span and
+enable-to-stop command interval. The requested Iq must remain zero. Measured
+Iq may be nonzero. The script checks signed injection, sampled current peak,
+response ratio, angle correction and register masks. It cannot validate the
+physical polarity or recover peaks between ADC samples.
+
+Run `python3 -B tests/hfi_diagnostic/test_hfi_trace.py` for a synthetic USB
+session over a pseudo-terminal, failure cases and offline export tests.
+
 #### get-hfi-res
 
 | Platforms | Firmware |
