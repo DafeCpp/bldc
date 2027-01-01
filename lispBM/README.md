@@ -1648,7 +1648,21 @@ range rejects. The done bit stayed clear. The two 2048 defaults were
 still in use. Across 1024 asynchronous USB snapshots the means were
 2049.00 and 2059.78 counts (sample standard deviations 3.84 and 3.42).
 These snapshots are neither consecutive ADC samples nor calibration
-constants. Keep HFI inhibited until passive calibration is validated.
+constants.
+
+With the same disconnected motor and receiver at 11.0 V, build 08c0f47
+completed one passive calibration after 4640 ADC calls. The initial 25
+idle/driver and 7 bus rejects were followed by 4608 consecutive accepted
+samples with zero range or noise rejects. The measured offsets equalled
+1049270/512 and 1054715/512 counts. The two peak block variances were
+6.506 and 4.144 counts squared, mean spans 0.813 and 0.844 counts, and
+peak deviations 14.203 and 8.609 counts. All 512 later USB snapshots
+showed idle TIM1 mode bits. Raw means were 2048.676 and 2059.391 counts.
+The observations cover one boot, with no HFI or external gate probing.
+After restoring 6.06 default and the saved profile, a single reading
+of -1 eRPM at zero current cleared on recheck. After reset the offsets
+were 2048.351 and 2059.508, both current scales were zero and all
+non-calibration settings matched the backup.
 
 Only USB and UART (115200) are used. The packet filter accepts telemetry,
 configuration reads, COMM_ALIVE, the literal HFI calls documented below,
