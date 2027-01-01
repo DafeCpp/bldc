@@ -213,12 +213,14 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 #ifdef HW_HFI_BENCH
 	// Read-only bench status. Never dispatch custom data to user applications.
 	if (packet_id == COMM_CUSTOM_APP_DATA) {
-		if (reply_func == comm_usb_send_packet && len == 4 && !memcmp(data, "ZC01", 4)) {
+		if (reply_func == comm_usb_send_packet && len == 4 &&
+				(!memcmp(data, "ZC01", 4) || !memcmp(data, "ZC02", 4))) {
 			uint32_t words[BENCH_ZERO_WORDS];
-			unsigned char response[5 + sizeof(words)] = {COMM_CUSTOM_APP_DATA, 'Z', 'C', '0', '1'};
+			unsigned char response[5 + sizeof(words)] = {COMM_CUSTOM_APP_DATA, 'Z', 'C', '0', data[3]};
+			unsigned count = data[3] == '1' ? BENCH_ZERO_V1_WORDS : BENCH_ZERO_WORDS;
 			int32_t pos = 5;
 			mcpwm_foc_bench_zero_status(words);
-			for (unsigned i = 0; i < BENCH_ZERO_WORDS; i++) {
+			for (unsigned i = 0; i < count; i++) {
 				buffer_append_uint32(response, words[i], &pos);
 			}
 			reply_func(response, pos);

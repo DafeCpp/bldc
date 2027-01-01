@@ -1625,13 +1625,18 @@ bound physical peaks. A zero regen limit cannot prevent all reverse energy.
 
 The bench replaces driven calibration with passive sampling while PWM is
 disabled. Both raw channels must remain within 64 counts of 2048 for
-4096 settling samples and 512 averaging samples. A deviation above 8
-counts from the running average resets averaging. Check offsets against
+4096 settling samples and 512 averaging samples. During calibration each sample
+requires idle TIM1 mode bits and no queued duty. In each of eight 64-sample
+blocks both channels must have nonzero population variance at most 36
+counts squared, with no sample further than 24 counts from its block mean.
+Block means must span at most 3 counts per channel over the full window.
+Any violation discards both channels and restarts settling. Check offsets against
 the known controller and verify voltage independently before any impulse.
 Check completion over direct USB with
 `python3 tests/hfi_diagnostic/bench_zero.py --commit <firmware-commit>`.
-This reads COMM_CUSTOM_APP_DATA with the exact payload `ZC01` on bench USB
-only. A positive result requires the done flag, all 4608 consecutive
+This reads COMM_CUSTOM_APP_DATA with the exact payload `ZC02` on bench USB
+only. ZC01 remains available for legacy readers. ZC02 adds both peak
+variances, mean spans and peak deviations. A positive result requires the done flag, all 4608 consecutive
 samples, idle TIM1 mode bits and agreement between both sums divided by
 512 and the live MC configuration. The default configuration response
 also copies live offsets. It cannot provide an independent reference.

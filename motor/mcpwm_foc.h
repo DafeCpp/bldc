@@ -26,7 +26,7 @@
 #include <stdbool.h>
 
 #ifdef HW_HFI_BENCH
-enum { BENCH_ZERO_WORDS = 19 };
+enum { BENCH_ZERO_V1_WORDS = 19, BENCH_ZERO_WORDS = 25 };
 void mcpwm_foc_bench_zero_status(uint32_t words[BENCH_ZERO_WORDS]);
 bool mcpwm_foc_bench_begin_update(bool erase);
 bool mcpwm_foc_bench_updating(void);

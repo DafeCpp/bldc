@@ -720,7 +720,11 @@ void mcpwm_foc_bench_zero_status(uint32_t words[BENCH_ZERO_WORDS]) {
 	utils_sys_unlock_cnt();
 	const uint32_t values[] = {flags, z.samples, z.count, z.peak, z.idle_fail,
 		z.bus_fail, z.range_fail, z.noise_fail, z.last_a, z.last_b, z.last_bus * 1000,
-		z.a, z.b, a, b, bus * 1000, ccer, ccmr1, ccmr2};
+		z.a, z.b, a, b, bus * 1000, ccer, ccmr1, ccmr2,
+		z.channel[0].max_var * 4096, z.channel[1].max_var * 4096,
+		(z.channel[0].max_mean - z.channel[0].min_mean) * 64,
+		(z.channel[1].max_mean - z.channel[1].min_mean) * 64,
+		z.channel[0].max_dev * 64, z.channel[1].max_dev * 64};
 	_Static_assert(sizeof(values) == BENCH_ZERO_WORDS * sizeof(uint32_t), "zero packet");
 	memcpy(words, values, sizeof(values));
 }
@@ -3388,7 +3392,9 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 #ifdef HW_HFI_BENCH
 	if (m_init_done && !m_dccal_done && !bench_updating && bench_zero_step(&bench_adc,
 			motor_now->m_state == MC_STATE_OFF && motor_now->m_pwm_mode == FOC_PWM_DISABLED &&
-			!IS_DRV_FAULT(), curr0, curr1, state_now->v_bus)) {
+			!motor_now->m_duty_next_set && !IS_DRV_FAULT() &&
+			(TIM1->CCER & 0xfff) == 0x111 && (TIM1->CCMR1 & 0x7373) == 0x4040 &&
+			(TIM1->CCMR2 & 0x73) == 0x40, curr0, curr1, state_now->v_bus)) {
 		conf_now->foc_offsets_current[0] = bench_adc.a / 512;
 		conf_now->foc_offsets_current[1] = bench_adc.b / 512;
 		m_dccal_done = true;

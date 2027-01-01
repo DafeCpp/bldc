@@ -16,14 +16,22 @@ def read(link, cmd, payload=b""):
 
 
 def decode(packet, config):
-    require(len(packet) == 80 and packet[:4] == b"ZC01", "Unknown calibration response")
+    require(len(packet) == 104 and packet[:4] == b"ZC02", "Unknown calibration response")
     require(len(config) == 488 and config[:4] == bytes.fromhex("57ad8f53"), "Unknown MC layout")
     row = dict(zip(FIELDS, struct.unpack_from(">19I", packet, 4)))
+    stats = struct.unpack_from(">6I", packet, 80)
+    row["max_variance"] = [v / 4096 for v in stats[:2]]
+    row["mean_span"] = [v / 64 for v in stats[2:4]]
+    row["max_deviation"] = [v / 64 for v in stats[4:]]
     row["offsets"] = struct.unpack_from(">2f", config, 280)
     row["done"] = bool(row["flags"] & 2)
     row["idle_snapshot"] = (row["flags"] & 61 == 25 and row["ccer"] & 0xfff == 0x111
                             and row["ccmr1"] & 0x7373 == 0x4040 and row["ccmr2"] & 0x73 == 0x40)
     row["verified"] = (row["idle_snapshot"] and row["done"] and row["count"] == 4608
+                       and all(0 < v <= 36 for v in row["max_variance"])
+                       and max(row["mean_span"]) <= 3 and max(row["max_deviation"]) <= 24
+                       and 10500 <= row["last_mv"] <= 12600
+                       and all(abs(v-2048) <= 64 for v in row["offsets"])
                        and row["offsets"] == (row["sum_a"]/512, row["sum_b"]/512))
     return row
 
@@ -37,7 +45,7 @@ def main():
         link.identify(args.commit)
         require(read(link, 0)[26:].startswith(b"HFI_BENCH\0"), "Expected HFI_BENCH")
         for _ in range(6):
-            row = decode(read(link, 36, b"ZC01"), read(link, 14))
+            row = decode(read(link, 36, b"ZC02"), read(link, 14))
             print(json.dumps(row), flush=True)
             if row["verified"]:
                 return

@@ -190,17 +190,31 @@ int main(void) {
 	for(int i=0;i<4608;i++) assert(!bench_zero_step(&z,false,2048,2059,11.4f));
 	assert(!bench_zero_step(&z,true,2048,NAN,11.4f) && !z.count);
 	assert(!bench_zero_step(&z,true,2048,2059,10.4f) && !z.count);
-	for(int i=0;i<4100;i++) assert(!bench_zero_step(&z,true,2048,2059,11.4f));
-	assert(!bench_zero_step(&z,true,2048,2070,11.4f) && !z.count);
-	for(int i=0;i<4608;i++) assert(bench_zero_step(&z,true,2048,2059,11.4f)==(i==4607));
-	assert(z.a/512==2048 && z.b/512==2059);
-	assert(z.idle_fail==4608 && z.bus_fail==1 && z.range_fail==1 && z.noise_fail==1);
-	assert(z.count==4608 && z.peak==4608 && z.samples==4608+2+4101+4608);
-	z=(bench_zero){0};
-	for(int i=0;i<4608;i++) {
-		assert(bench_zero_step(&z,true,2048,2048,11.0f)==(i==4607));
+	assert(z.idle_fail==4608 && z.bus_fail==1 && z.range_fail==1);
+	for(int bad=0;bad<5;bad++) {
+		z=(bench_zero){0};
+		for(int i=0;i<4608;i++) {
+			int n=i-4096, jitter=(i%2)?1:-1;
+			float a=2048+jitter, b=2059+jitter;
+			if(n>=0) {
+				if(bad==0) b=2059; // stuck
+				if(bad==1) a=2048+7*jitter; // variance
+				if(bad==2 && n==0) b=2085; // single spike
+				if(bad==3) a+=n/64; // slow drift
+				if(bad==4 && n==511) a=2113; // absolute guard
+			}
+			assert(!bench_zero_step(&z,true,a,b,11.4f));
+			if(!z.count) break;
+		}
+		assert(!z.count && !z.a && !z.b && (bad==4 ? z.range_fail : z.noise_fail));
 	}
-	assert(z.count==4608 && z.a/512==2048 && z.b/512==2048);
+	for(int i=0;i<4608;i++) {
+		int jitter=(i%2)?1:-1;
+		assert(bench_zero_step(&z,true,2048+jitter,2059+3*jitter,11.0f)==(i==4607));
+	}
+	assert(z.count==4608 && z.a/512==2048 && z.b/512==2059);
+	assert(z.channel[0].max_var==1 && z.channel[1].max_var==9);
+	assert(z.channel[1].max_dev==3 && z.channel[1].min_mean==z.channel[1].max_mean);
 #define REPL(expr) bench_packet(COMM_LISP_REPL_CMD,(const unsigned char*)(expr),sizeof(expr))
 	assert(REPL("(hfi-measure 1 0.1 0.2)"));
 	assert(REPL("(hfi-trace-tim1 0 0)"));

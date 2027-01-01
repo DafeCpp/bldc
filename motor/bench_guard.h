@@ -4,7 +4,38 @@
 #include <math.h>
 #include "datatypes.h"
 
+// ADC inputs are integers. Centering first keeps sums and squares exact in float.
 typedef struct {
+	float sum, squares, low, high;
+	float min_mean, max_mean, max_var, max_dev;
+} bench_channel;
+
+static inline bool bench_block(volatile bench_channel *c, float raw, unsigned n) {
+	float x = raw - 2048;
+	if ((n & 63U) == 0) {
+		c->sum = c->squares = 0;
+		c->low = c->high = x;
+	}
+	c->sum += x;
+	c->squares += x * x;
+	if (x < c->low) c->low = x;
+	if (x > c->high) c->high = x;
+	if ((n & 63U) != 63) return true;
+
+	float mean = c->sum / 64;
+	float var = c->squares / 64 - mean * mean;
+	float dev = mean - c->low;
+	if (c->high - mean > dev) dev = c->high - mean;
+	if (n == 63 || mean < c->min_mean) c->min_mean = mean;
+	if (n == 63 || mean > c->max_mean) c->max_mean = mean;
+	if (n == 63 || var > c->max_var) c->max_var = var;
+	if (n == 63 || dev > c->max_dev) c->max_dev = dev;
+	// Reject stuck channels, excess noise, spikes and cumulative drift.
+	return var > 0 && var <= 36 && dev <= 24 && c->max_mean - c->min_mean <= 3;
+}
+
+typedef struct {
+	bench_channel channel[2];
 	unsigned count, peak, samples;
 	unsigned idle_fail, bus_fail, range_fail, noise_fail;
 	float last_a, last_b, last_bus;
@@ -31,7 +62,9 @@ static inline bool bench_zero_step(volatile bench_zero *z, bool idle, float a, f
 			return false;
 		}
 		unsigned n = z->count - 4097;
-		if (!n || (fabsf(a - z->a / n) <= 8 && fabsf(b - z->b / n) <= 8)) {
+		bool ok_a = bench_block(&z->channel[0], a, n);
+		bool ok_b = bench_block(&z->channel[1], b, n);
+		if (ok_a && ok_b) {
 			z->a += a;
 			z->b += b;
 			if (z->count > z->peak) z->peak = z->count;
