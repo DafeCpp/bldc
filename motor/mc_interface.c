@@ -318,6 +318,9 @@ const volatile mc_configuration* mc_interface_get_configuration(void) {
 }
 
 void mc_interface_set_configuration(mc_configuration *configuration) {
+#ifdef HW_HFI_DIAGNOSTIC
+	mcpwm_foc_diag_abort();
+#endif
 	volatile motor_if_state_t *motor = motor_now();
 
 #if defined HW_HAS_DUAL_PARALLEL
@@ -1817,6 +1820,11 @@ void mc_interface_override_temp_motor(float temp) {
  *
  */
 int mc_interface_try_input(void) {
+#ifdef HW_HFI_DIAGNOSTIC
+	if (mcpwm_foc_diag_active()) {
+		return 1;
+	}
+#endif
 	// TODO: Remove this later
 	if (mc_interface_get_state() == MC_STATE_DETECTING) {
 		mcpwm_stop_pwm();

@@ -1605,6 +1605,62 @@ Get FOC estimated motor inductance Henry. Only works while the first HFI is runn
 
 ---
 
+#### hfi-measure (experimental HW410 fork)
+
+Bench only. This command energizes the motor. Zero commanded Iq cannot
+guarantee zero torque or zero movement. Secure the motor, isolate the drive
+and keep an independent power disconnect available. Use exclusive control.
+Do not run other motor commands, configuration changes or automatic scripts.
+
+```clj
+(hfi-measure sequence voltage current)
+(hfi-measure-result)
+(hfi-measure-abort)
+```
+
+The standard 410 build accepts one Coupled V0 (V5) D-axis Single Pulse
+request at a time. Use the previous sequence plus one (first is 1 after
+boot), 0.1–0.4 V injection and 0.1–0.5 A positive Id. These are experimental
+software bounds. A return value of `t` means accepted, `nil` means refused.
+There is no queue, automatic retry, flash write or transition to traction.
+Abort is idempotent. Ordinary motor commands are blocked only during the run.
+
+Requires an idle calibrated sensorless FOC motor below 50 eRPM, PWM off,
+25 kHz switching with V0 sampling, UART app, live timeout with zero brake,
+10.5–12.6 V inside the configured limits and FET temperature below 60 °C.
+MTPA, field weakening, audio and overrides must be off. Effective positive
+motor and input current limits must be enabled and at most 5 A. See
+`diag_safe` for gain, saliency, observer and speed checks. The command
+does not reset the timeout or enable a disabled current limit.
+
+The FOC loop commands Iq = 0 throughout. It uses 8 settling pairs, 16 pairs
+with positive Id and 16 reference pairs at zero Id, discarding the first
+two pairs in each measurement window. Nominal duration is 80 control steps
+(6.4 ms). Completion or failure stops PWM without waiting for LispBM.
+Software guards check 10 ms elapsed, 125 steps and sampled absolute phase
+current ≥ 5 A. The timer thread also checks for a stalled ADC. These checks
+cannot bound inter-sample peaks or guarantee shutdown during an MCU stall.
+
+The result is a snapshot of the last accepted request.
+
+```clj
+(sequence status elapsed-us steps pairs peak-A positive reference diff before after flip)
+```
+
+Status codes are 0 idle, 1 running, 2 complete, 3 aborted or external stop,
+4 timeout, 5 overcurrent, 6 invalid signal and 7 fault or lost interlock.
+Elapsed time is finalized at shutdown. The last six fields are nil unless
+complete. Peak uses two measured phases and the reconstructed third.
+Positive and reference are mean D-axis current differences in amperes.
+A reference below 0.01 A in magnitude or inconsistent signs invalidates the run.
+Standard `get-hfi-res` also exposes both means and (reference − positive) /
+reference on success. A positive diff after adding `foc_hfi_amb_tres` / 100
+indicates a flip. Both angles are electrical radians before and after the
+proposed correction. This estimate is diagnostic only.
+
+Run `python3 tests/hfi_diagnostic/run.py` from the repository root for the
+host simulation with a fake clock and PWM output.
+
 #### get-hfi-res
 
 | Platforms | Firmware |

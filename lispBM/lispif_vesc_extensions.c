@@ -29,6 +29,7 @@
 #include "extensions/lbm_dyn_lib.h"
 #include "lbm_constants.h"
 #include "lbm_vesc_utils.h"
+#include "utils_sys.h"
 #include "lbm_image.h"
 
 #include "commands.h"
@@ -2212,15 +2213,51 @@ static lbm_value ext_foc_est_ind(lbm_value *args, lbm_uint argn) {
 	return lbm_enc_float(mcpwm_foc_get_est_ind());
 }
 
+#ifdef HW_HFI_DIAGNOSTIC
+static lbm_value ext_hfi_measure(lbm_value *args, lbm_uint argn) {
+	LBM_CHECK_ARGN_NUMBER(3);
+	// The ticket must be an integer. A rejected request never queues a retry.
+	if (lbm_type_of(args[0]) != LBM_TYPE_U && lbm_type_of(args[0]) != LBM_TYPE_I &&
+			lbm_type_of(args[0]) != LBM_TYPE_U32) {
+		return ENC_SYM_NIL;
+	}
+	return mcpwm_foc_diag_start(lbm_dec_as_u32(args[0]), lbm_dec_as_float(args[1]),
+			lbm_dec_as_float(args[2])) ? ENC_SYM_TRUE : ENC_SYM_NIL;
+}
+
+static lbm_value ext_hfi_measure_abort(lbm_value *args, lbm_uint argn) {
+	(void)args;
+	LBM_CHECK_ARGN(0);
+	mcpwm_foc_diag_abort();
+	return ENC_SYM_TRUE;
+}
+
+static lbm_value ext_hfi_measure_result(lbm_value *args, lbm_uint argn) {
+	(void)args;
+	LBM_CHECK_ARGN(0);
+	hfi_diag_result r = mcpwm_foc_diag_result();
+	// Allocate only after releasing the system lock. Never expose partial sums.
+	const bool ok = r.status == HFI_DIAG_OK;
+	return lbm_heap_allocate_list_init(12,
+			lbm_enc_u32(r.sequence), lbm_enc_i(r.status),
+			lbm_enc_u(r.elapsed_us), lbm_enc_u(r.steps), lbm_enc_u(r.pairs),
+			lbm_enc_float(r.peak),
+			ok ? lbm_enc_float(r.positive) : ENC_SYM_NIL,
+			ok ? lbm_enc_float(r.reference) : ENC_SYM_NIL,
+			ok ? lbm_enc_float(r.diff) : ENC_SYM_NIL,
+			ok ? lbm_enc_float(r.before) : ENC_SYM_NIL,
+			ok ? lbm_enc_float(r.after) : ENC_SYM_NIL,
+			ok && r.flip ? ENC_SYM_TRUE : ENC_SYM_NIL);
+}
+#endif
+
 static lbm_value ext_foc_hfi_res(lbm_value *args, lbm_uint argn) {
 	(void)args; (void)argn;
 	volatile const hfi_state_t *hfi = mcpwm_foc_get_hfi_state();
-	lbm_value hfi_data = ENC_SYM_NIL;
-	hfi_data = lbm_cons(lbm_enc_float(hfi->buffer[7]), hfi_data);
-	hfi_data = lbm_cons(lbm_enc_float(hfi->buffer[6]), hfi_data);
-	hfi_data = lbm_cons(lbm_enc_float(hfi->buffer[5]), hfi_data);
-
-	return hfi_data;
+	utils_sys_lock_cnt();
+	float first = hfi->buffer[5], second = hfi->buffer[6], diff = hfi->buffer[7];
+	utils_sys_unlock_cnt();
+	return lbm_heap_allocate_list_init(3, lbm_enc_float(first), lbm_enc_float(second), lbm_enc_float(diff));
 }
 
 static lbm_value ext_get_duty(lbm_value *args, lbm_uint argn) {
@@ -6583,6 +6620,11 @@ void lispif_load_vesc_extensions(bool main_found) {
 		lbm_add_extension("get-est-lambda", ext_foc_est_lambda);
 		lbm_add_extension("get-est-res", ext_foc_est_res);
 		lbm_add_extension("get-est-ind", ext_foc_est_ind);
+#ifdef HW_HFI_DIAGNOSTIC
+		lbm_add_extension("hfi-measure", ext_hfi_measure);
+		lbm_add_extension("hfi-measure-abort", ext_hfi_measure_abort);
+		lbm_add_extension("hfi-measure-result", ext_hfi_measure_result);
+#endif
 		lbm_add_extension("get-hfi-res", ext_foc_hfi_res);
 		lbm_add_extension("get-duty", ext_get_duty);
 		lbm_add_extension("get-duty-abs", ext_get_duty_abs);

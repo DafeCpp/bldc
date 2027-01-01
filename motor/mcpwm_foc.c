@@ -41,6 +41,9 @@
 #include <stdio.h>
 #include "virtual_motor.h"
 #include "foc_math.h"
+#ifdef HW_HFI_DIAGNOSTIC
+#include "app.h"
+#endif
 
 // Private variables
 static volatile bool m_dccal_done = false;
@@ -593,6 +596,9 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 }
 
 void mcpwm_foc_deinit(void) {
+#ifdef HW_HFI_DIAGNOSTIC
+	mcpwm_foc_diag_abort();
+#endif
 	if (!m_init_done) {
 		return;
 	}
@@ -636,6 +642,9 @@ bool mcpwm_foc_init_done(void) {
 }
 
 void mcpwm_foc_set_configuration(mc_configuration *configuration) {
+#ifdef HW_HFI_DIAGNOSTIC
+	mcpwm_foc_diag_abort();
+#endif
 	get_motor_now()->m_conf = configuration;
 	foc_precalc_values((motor_all_state_t*)get_motor_now());
 
@@ -697,6 +706,135 @@ bool mcpwm_foc_is_dccal_done(void) {
 int mcpwm_foc_isr_motor(void) {
 	return m_isr_motor;
 }
+
+#ifdef HW_HFI_DIAGNOSTIC
+// HW410 only. No configuration pointer swap, scheduled worker or queued retry.
+// Writers are the ADC ISR or threads under the same lock used by timer_update.
+static volatile hfi_diag_result diag;
+static volatile uint32_t diag_start_time;
+static volatile hfi_diag_status diag_stop_reason;
+
+bool mcpwm_foc_diag_active(void) {
+	return diag.status == HFI_DIAG_RUNNING;
+}
+
+static uint32_t diag_us(void) {
+	return (uint32_t)(timer_seconds_elapsed_since(diag_start_time) * 1.0e6f);
+}
+
+static bool diag_safe(const motor_all_state_t *motor, float current) {
+	const mc_configuration *c = motor->m_conf;
+	float bus = motor->m_motor_state.v_bus;
+	return m_init_done && m_dccal_done && !IS_DRV_FAULT() &&
+			mc_interface_get_fault() == FAULT_CODE_NONE &&
+			!timeout_has_timeout() && !timeout_kill_sw_active() &&
+			timeout_get_timeout_msec() > 0 && timeout_get_brake_current() == 0.0f &&
+			!virtual_motor_is_connected() && app_get_configuration()->app_to_use == APP_UART &&
+			c->motor_type == MOTOR_TYPE_FOC && c->foc_sensor_mode == FOC_SENSOR_MODE_SENSORLESS &&
+			c->foc_control_sample_mode == FOC_CONTROL_SAMPLE_MODE_V0 &&
+			motor->p_fs == 12500.0f && FOC_CONTROL_LOOP_FREQ_DIVIDER == 1 &&
+			c->cc_min_current > 0.0f && c->foc_mtpa_mode == MTPA_MODE_OFF &&
+			c->foc_fw_current_max == 0.0f && motor->m_i_fw_override == 0.0f &&
+			motor->m_i_fw_set == 0.0f && !motor->m_phase_override &&
+			motor->m_audio.mode == MC_AUDIO_OFF && !motor->m_motor_state.id_override_hfi &&
+			c->foc_sl_erpm_hfi > 500.0f && c->foc_hfi_amb_tres <= 100 &&
+			c->foc_current_kp > 0.0f && c->foc_current_ki > 0.0f &&
+			c->foc_hfi_gain > 0.0f && c->foc_hfi_max_err > 0.0f &&
+			c->foc_hfi_obs_ovr_sec >= 0.0f && c->foc_hfi_obs_ovr_sec <= 0.001f &&
+			isfinite(motor->p_inv_ld_lq) && fabsf(motor->p_inv_ld_lq) > 1.0f &&
+			c->l_current_max * c->l_current_max_scale >= current &&
+			c->lo_current_max >= current && c->lo_current_max <= 5.0f &&
+			c->lo_in_current_max > 0.0f && c->lo_in_current_max <= 5.0f &&
+			bus >= 10.5f && bus <= 12.6f && bus > c->l_min_vin && bus < c->l_max_vin &&
+			mc_interface_temp_fet_filtered() < 60.0f &&
+			fabsf(RADPS2RPM_f(motor->m_pll_speed)) < 500.0f &&
+			fabsf(RADPS2RPM_f(motor->m_speed_est_fast)) < 1500.0f;
+}
+
+bool mcpwm_foc_diag_start(uint32_t sequence, float voltage, float current) {
+	motor_all_state_t *motor = (motor_all_state_t*)&m_motor_1;
+	utils_sys_lock_cnt();
+	bool ok = hfi_diag_request_valid(&diag, sequence, voltage, current) &&
+			motor->m_state == MC_STATE_OFF && motor->m_pwm_mode == FOC_PWM_DISABLED &&
+			motor->m_current_off_delay == 0.0f && !motor->m_duty_next_set &&
+			isfinite(motor->m_phase_now_observer) && !motor->m_hfi.ready &&
+			fabsf(RADPS2RPM_f(motor->m_pll_speed)) < 50.0f &&
+			fabsf(RADPS2RPM_f(motor->m_speed_est_fast)) < 50.0f &&
+			diag_safe(motor, current) && !mc_interface_try_input();
+	if (ok) {
+		diag = (hfi_diag_result){.sequence = sequence, .voltage = voltage, .current = current};
+		motor->m_hfi.angle = motor->m_phase_now_observer;
+		motor->m_hfi.double_integrator = 0.0f;
+		motor->m_hfi.observer_zero_time = 0.0f;
+		motor->m_hfi.est_done_cnt = 0;
+		motor->m_hfi.is_samp_n = false;
+		motor->m_hfi.ready = false;
+		motor->m_hfi.buffer[5] = motor->m_hfi.buffer[6] = motor->m_hfi.buffer[7] = 0.0f;
+		motor->m_control_mode = CONTROL_MODE_CURRENT;
+		motor->m_motor_released = false;
+		motor->m_id_set = motor->m_iq_set = 0.0f;
+		motor->m_motor_state.id_target = motor->m_motor_state.iq_target = 0.0f;
+		motor->m_motor_state.vd_int = motor->m_motor_state.vq_int = 0.0f;
+		// Fallback for a stalled ADC handler or timer counter.
+		motor->m_current_off_delay = HFI_DIAG_MAX_US * 1.0e-6f + 0.002f;
+		diag_stop_reason = HFI_DIAG_ABORT;
+		diag_start_time = timer_time_now();
+		diag.status = HFI_DIAG_RUNNING;
+		motor->m_state = MC_STATE_RUNNING;
+	}
+	utils_sys_unlock_cnt();
+	return ok;
+}
+
+static void diag_cleanup(motor_all_state_t *motor, hfi_diag_status status) {
+	motor->m_control_mode = CONTROL_MODE_NONE;
+	motor->m_state = MC_STATE_OFF;
+	motor->m_motor_released = true;
+	motor->m_current_off_delay = 0.0f;
+	motor->m_motor_state.id_target = motor->m_motor_state.iq_target = 0.0f;
+	motor->m_motor_state.id_override_hfi = false;
+	motor->m_duty_next_set = false;
+	motor->m_i_alpha_beta_has_offset = false;
+	motor->m_cc_was_hfi = false;
+	motor->m_hfi.ready = false;
+	motor->m_hfi.is_samp_n = false;
+	motor->m_hfi.ind = 0;
+	motor->m_hfi.est_done_cnt = 0;
+	motor->m_hfi.observer_zero_time = 0.0f;
+	motor->m_using_encoder = false;
+	motor->m_min_rpm_timer = motor->m_min_rpm_hyst_timer = 0.0f;
+	motor->m_phase_observer_override = false;
+	CURRENT_FILTER_ON();
+	if (status == HFI_DIAG_OK) {
+		motor->m_hfi.buffer[5] = diag.positive;
+		motor->m_hfi.buffer[6] = diag.reference;
+		motor->m_hfi.buffer[7] = diag.diff;
+	}
+	diag.elapsed_us = diag_us();
+	diag.status = status;
+}
+
+static void diag_stop(motor_all_state_t *motor, hfi_diag_status status) {
+	// Called with the ADC interrupt excluded or from that interrupt itself.
+	diag_stop_reason = status;
+	stop_pwm_hw(motor);
+}
+
+void mcpwm_foc_diag_abort(void) {
+	utils_sys_lock_cnt();
+	if (mcpwm_foc_diag_active()) {
+		diag_stop((motor_all_state_t*)&m_motor_1, HFI_DIAG_ABORT);
+	}
+	utils_sys_unlock_cnt();
+}
+
+hfi_diag_result mcpwm_foc_diag_result(void) {
+	utils_sys_lock_cnt();
+	hfi_diag_result snapshot = diag;
+	utils_sys_unlock_cnt();
+	return snapshot;
+}
+#endif
 
 /**
  * Switch off all FETs.
@@ -3238,6 +3376,23 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 
 	UTILS_LP_FAST(state_now->v_bus, GET_INPUT_VOLTAGE(), 0.1);
 
+#ifdef HW_HFI_DIAGNOSTIC
+	if (mcpwm_foc_diag_active()) {
+		hfi_diag_status status = hfi_diag_guard(&diag, ia, ib, ic, diag_us());
+		if (status == HFI_DIAG_RUNNING && !diag_safe(motor_now, diag.current)) {
+			status = HFI_DIAG_FAULT;
+		}
+		if (status == HFI_DIAG_RUNNING && (motor_now->m_state != MC_STATE_RUNNING ||
+				motor_now->m_control_mode != CONTROL_MODE_CURRENT || motor_now->m_motor_released ||
+				motor_now->m_iq_set != 0.0f || motor_now->m_id_set != 0.0f)) {
+			status = HFI_DIAG_ABORT;
+		}
+		if (status != HFI_DIAG_RUNNING) {
+			diag_stop(motor_now, status);
+		}
+	}
+#endif
+
 	volatile float enc_ang = 0;
 	volatile bool encoder_is_being_used = false;
 
@@ -3454,7 +3609,13 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 
 			FOC_PROFILE_LINE_FINE();
 
-			switch (conf_now->foc_sensor_mode) {
+			mc_foc_sensor_mode sensor_mode = conf_now->foc_sensor_mode;
+#ifdef HW_HFI_DIAGNOSTIC
+			if (mcpwm_foc_diag_active()) {
+				sensor_mode = FOC_SENSOR_MODE_HFI_V5;
+			}
+#endif
+			switch (sensor_mode) {
 			case FOC_SENSOR_MODE_ENCODER:
 				if (encoder_index_found() || virtual_motor_is_connected()) {
 					state_now->phase = foc_correct_encoder(
@@ -3638,6 +3799,13 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 		id_set_tmp = utils_max_abs(id_set_tmp, -motor_now->m_i_fw_set);
 		iq_set_tmp -= SIGN(mod_q) * motor_now->m_i_fw_set * conf_now->foc_fw_q_current_factor;
 
+#ifdef HW_HFI_DIAGNOSTIC
+		if (mcpwm_foc_diag_active()) {
+			id_set_tmp = hfi_diag_id(&diag);
+			iq_set_tmp = 0.0f;
+		}
+#endif
+
 		// Apply current limits
 		// TODO: Consider D axis current for the input current as well. Currently this is done using
 		// l_in_current_map_start in update_override_limits.
@@ -3662,6 +3830,11 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 			state_now->id_target = id_set_tmp;
 		}
 		state_now->iq_target = iq_set_tmp;
+#ifdef HW_HFI_DIAGNOSTIC
+		if (mcpwm_foc_diag_active()) {
+			state_now->iq_target = 0.0f;
+		}
+#endif
 
 		FOC_PROFILE_LINE_FINE();
 		control_current(motor_now, dt);
@@ -3935,6 +4108,12 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 	// Check if it is time to stop the modulation. Notice that modulation is kept on as long as there is
 	// field weakening current.
 	utils_sys_lock_cnt();
+#ifdef HW_HFI_DIAGNOSTIC
+	if (mcpwm_foc_diag_active() && (diag_us() >= HFI_DIAG_MAX_US ||
+			motor->m_current_off_delay <= 2.0f * dt)) {
+		diag_stop(motor, HFI_DIAG_TIMEOUT);
+	}
+#endif
 	utils_step_towards((float*)&motor->m_current_off_delay, 0.0, dt);
 	if (!motor->m_phase_override && motor->m_state == MC_STATE_RUNNING &&
 			(motor->m_control_mode == CONTROL_MODE_CURRENT ||
@@ -4201,6 +4380,12 @@ static THD_FUNCTION(timer_thread, arg) {
 }
 
 static void hfi_update(volatile motor_all_state_t *motor, float dt) {
+#ifdef HW_HFI_DIAGNOSTIC
+	// Only the fast loop owns the diagnostic pulse and sample counters.
+	if (mcpwm_foc_diag_active()) {
+		return;
+	}
+#endif
 	(void)dt;
 	float rpm_abs = fabsf(RADPS2RPM_f(motor->m_speed_est_fast));
 
@@ -4600,6 +4785,12 @@ static void control_current(motor_all_state_t *motor, float dt) {
 		}
 	}
 
+#ifdef HW_HFI_DIAGNOSTIC
+	if (mcpwm_foc_diag_active()) {
+		do_hfi = true;
+		hfi_to_use = FOC_SENSOR_MODE_HFI_V5;
+	}
+#endif
 	motor->m_cc_was_hfi = do_hfi;
 
 	float max_duty = fabsf(state_m->max_duty);
@@ -4800,17 +4991,42 @@ static void control_current(motor_all_state_t *motor, float dt) {
 					conf_now->foc_hfi_voltage_run, conf_now->foc_hfi_voltage_max);
 		}
 
+#ifdef HW_HFI_DIAGNOSTIC
+		if (mcpwm_foc_diag_active()) {
+			hfi_voltage = diag.voltage;
+		}
+#endif
 		utils_truncate_number_abs(&hfi_voltage, state_m->v_bus * (1.0 - fabsf(state_m->duty_now)) * SQRT3_BY_2 * (2.0 / 3.0) * 0.95);
 
+#ifdef HW_HFI_DIAGNOSTIC
+		if (mcpwm_foc_diag_active() && (!motor->m_using_encoder || hfi_voltage != diag.voltage ||
+				state_m->iq_target != 0.0f || state_m->id_target != hfi_diag_id(&diag) ||
+				!isfinite(state_m->mod_alpha_raw) || !isfinite(state_m->mod_beta_raw))) {
+			diag_stop(motor, HFI_DIAG_INVALID);
+			return;
+		}
+#endif
 		if (hfi_to_use == FOC_SENSOR_MODE_HFI_V4 || hfi_to_use == FOC_SENSOR_MODE_HFI_V5) {
 			if (motor->m_hfi.is_samp_n) {
 				float sample_now = c * motor->m_i_beta_sample_with_offset - s * motor->m_i_alpha_sample_with_offset;
 				float sample_d = s * motor->m_i_beta_sample_with_offset + c * motor->m_i_alpha_sample_with_offset;
 				float di = (motor->m_hfi.prev_sample - sample_now);
 				float di_d = (motor->m_hfi.prev_sample_d - sample_d);
-				motor->m_hfi.buffer[motor->m_hfi.ind] += di_d;
-				motor->m_hfi.buffer[motor->m_hfi.ind + 1] += 1.0;
-				motor->m_hfi.ready = true;
+#ifdef HW_HFI_DIAGNOSTIC
+				if (mcpwm_foc_diag_active()) {
+					hfi_diag_status result = hfi_diag_sample(&diag, di_d, motor->m_hfi.angle,
+							conf_now->foc_hfi_amb_tres);
+					if (result != HFI_DIAG_RUNNING) {
+						diag_stop(motor, result);
+						return; // Never fall through to SVM/start_pwm_hw.
+					}
+				} else
+#endif
+				{
+					motor->m_hfi.buffer[motor->m_hfi.ind] += di_d;
+					motor->m_hfi.buffer[motor->m_hfi.ind + 1] += 1.0;
+					motor->m_hfi.ready = true;
+				}
 
 				if (!motor->m_using_encoder) {
 					motor->m_hfi.double_integrator = -motor->m_speed_est_fast;
@@ -5251,6 +5467,12 @@ static void stop_pwm_hw(motor_all_state_t *motor) {
 	}
 
 	motor->m_pwm_mode = FOC_PWM_DISABLED;
+#ifdef HW_HFI_DIAGNOSTIC
+	// Catch external PWM shutdown, including the firmware fault handler.
+	if (mcpwm_foc_diag_active()) {
+		diag_cleanup(motor, diag_stop_reason);
+	}
+#endif
 }
 
 static void start_pwm_hw(motor_all_state_t *motor) {

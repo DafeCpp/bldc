@@ -21,6 +21,7 @@
 #pragma GCC optimize ("Os")
 
 #include "lispif.h"
+#include "hw.h"
 #include "lbm_image.h"
 #include "commands.h"
 #include "terminal.h"
@@ -37,7 +38,11 @@
 #define LBM_MEMORY_BITMAP_SIZE_28K LBM_MEMORY_BITMAP_SIZE(448)
 
 #ifndef EXTENSION_STORAGE_SIZE
+#ifdef HW_HFI_DIAGNOSTIC
+#define EXTENSION_STORAGE_SIZE		325
+#else
 #define EXTENSION_STORAGE_SIZE		322
+#endif
 #endif
 
 #ifndef ADC_SAMPLE_MAX_LEN

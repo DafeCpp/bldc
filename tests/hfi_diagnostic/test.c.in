@@ -1,0 +1,139 @@
+/* Host-only test fixture. No motor or USB access. */
+#include <assert.h>
+#include <stdio.h>
+#include "motor/foc_math.h"
+#include "motor/hfi_diagnostic.h"
+#define HW_HFI_DIAGNOSTIC
+#define FOC_CONTROL_LOOP_FREQ_DIVIDER 1
+#define RADPS2RPM_f(x) ((x)*9.5493f)
+#define SQRT3_BY_2 0.8660254f
+#define FOC_PROFILE_LINE_FINE()
+#define CURRENT_FILTER_ON()
+#define IS_DRV_FAULT() fault
+#define mc_interface_get_fault() FAULT_CODE_NONE
+#define timeout_has_timeout() timed_out
+#define timeout_kill_sw_active() kill
+#define timeout_get_timeout_msec() 1000
+#define timeout_get_brake_current() 0
+#define virtual_motor_is_connected() false
+#define app_get_configuration() (&app)
+#define mc_interface_temp_fet_filtered() 30
+#define mc_interface_try_input() locked
+#define utils_sys_lock_cnt() ++locks
+#define utils_sys_unlock_cnt() --locks
+#define timer_time_now() now
+#define timer_seconds_elapsed_since(t) ((now-(t))*1e-6f)
+#define utils_map(x,a,b,c,d) ((c)+((x)-(a))*((d)-(c))/((b)-(a)))
+#define utils_truncate_number_abs(x,l) (*(x)=fminf(*(x),l))
+static unsigned now, locks, stops;
+static bool fault, timed_out, kill, locked, m_dccal_done=true, m_init_done=true;
+static app_configuration app={.app_to_use=APP_UART};
+static mc_configuration cfg={
+	.motor_type=MOTOR_TYPE_FOC, .cc_min_current=.05f, .foc_sl_erpm_hfi=3000,
+	.foc_hfi_amb_tres=15, .foc_hfi_obs_ovr_sec=.001f,
+	.foc_current_kp=.0085f, .foc_current_ki=31, .foc_hfi_gain=.3f, .foc_hfi_max_err=.3f,
+	.l_current_max=10,.l_current_max_scale=.5f,.lo_current_max=5,
+	.lo_in_current_max=5,.l_min_vin=8,.l_max_vin=50,
+	.foc_hfi_voltage_start=20,.foc_hfi_amb_current=60,.foc_hfi_start_samples=5
+};
+static motor_all_state_t m_motor_1={.m_conf=&cfg,.p_fs=12500,.p_inv_ld_lq=-25000,
+	.m_motor_state.v_bus=11.4f};
+static void stop_pwm_hw(motor_all_state_t *motor);
+@encoder@
+@api@
+static void stop_pwm_hw(motor_all_state_t *motor) {
+	stops++;
+	motor->m_id_set=motor->m_iq_set=0;
+	@off@
+}
+static void watchdog(motor_all_state_t *motor) {
+	float dt=.001f;
+	@timer@
+}
+static unsigned pulse_steps;
+static void adc(float ia,float ib,float di_d) {
+	motor_all_state_t *motor=&m_motor_1,*motor_now=motor;
+	motor_state_t *state_m=&motor->m_motor_state;
+	mc_configuration *conf_now=&cfg;
+	float ic=-ia-ib, abs_rpm=0;
+	@guard@
+	if (motor->m_state!=MC_STATE_RUNNING) return;
+	float id_set_tmp=0, iq_set_tmp=1;
+	@targets@
+	state_m->iq_target=iq_set_tmp;
+	state_m->id_target=id_set_tmp;
+	@gate@
+	assert(do_hfi && hfi_to_use==FOC_SENSOR_MODE_HFI_V5);
+	foc_correct_encoder(0, motor->m_hfi.angle, motor->m_speed_est_fast, cfg.foc_sl_erpm_hfi, motor);
+	@voltage@
+	assert(hfi_voltage==.4f && state_m->iq_target==0);
+	assert(id_set_tmp==((diag.steps>16 && diag.steps<=48)?.5f:0));
+	if (id_set_tmp>0) pulse_steps++;
+	if (motor->m_hfi.is_samp_n) {
+		@sample@
+	}
+	motor->m_hfi.is_samp_n=!motor->m_hfi.is_samp_n;
+	motor->m_pwm_mode=FOC_PWM_ENABLED;
+	motor->m_duty_next_set=true;
+}
+static void begin(void) {
+	uint32_t n=diag.sequence+1;
+	assert(mcpwm_foc_diag_start(n,.4f,.5f));
+	assert(!mcpwm_foc_diag_start(n+1,.4f,.5f));
+	assert(!m_motor_1.m_hfi.buffer[5] && diag.pairs==0);
+	pulse_steps=0;
+}
+static void ended(hfi_diag_status expected) {
+	hfi_diag_result r=mcpwm_foc_diag_result();
+	assert(!locks && r.status==expected && stops==r.sequence);
+	assert(m_motor_1.m_pwm_mode==FOC_PWM_DISABLED && m_motor_1.m_state==MC_STATE_OFF);
+	assert(!m_motor_1.m_duty_next_set && !m_motor_1.m_motor_state.id_target);
+	assert(!m_motor_1.m_motor_state.iq_target && !m_motor_1.m_current_off_delay);
+	assert(!mcpwm_foc_diag_start(r.sequence,.4f,.5f));
+	mcpwm_foc_diag_abort();
+	assert(stops==r.sequence);
+}
+static void simulate(float a,float b,hfi_diag_status status) {
+	begin();
+	for(int i=0;i<80;i++) {
+		now+=80;
+		adc(1,-.4f,(i<16 || (i>=16 && i<20) || (i>=48 && i<52))?9:(i<48?a:b));
+	}
+	ended(status);
+	assert(diag.pairs==40 && diag.steps==80 && pulse_steps==32 && diag.peak==1);
+	assert(diag.elapsed_us>=6399 && diag.elapsed_us<=6401);
+	if(status==HFI_DIAG_OK) {
+		assert(fabsf(diag.diff-(b-a)/b)<1e-5f && m_motor_1.m_hfi.buffer[7]==diag.diff);
+	}
+}
+int main(void) {
+	assert(!mcpwm_foc_diag_start(0,.4f,.5f));
+	assert(!mcpwm_foc_diag_start(1,20,60));
+	assert(!mcpwm_foc_diag_start(1,NAN,.5f));
+	assert(!mcpwm_foc_diag_start(1,.4f,INFINITY));
+	locked=true; assert(!mcpwm_foc_diag_start(1,.4f,.5f)); locked=false;
+	cfg.l_current_max_scale=0; assert(!mcpwm_foc_diag_start(1,.4f,.5f)); cfg.l_current_max_scale=.5f;
+	app.app_to_use=APP_PPM; assert(!mcpwm_foc_diag_start(1,.4f,.5f)); app.app_to_use=APP_UART;
+	m_motor_1.m_pll_speed=10; assert(!mcpwm_foc_diag_start(1,.4f,.5f)); m_motor_1.m_pll_speed=0;
+	simulate(1.1f,1,HFI_DIAG_OK); assert(diag.flip);
+	simulate(1.2f,1,HFI_DIAG_OK); assert(!diag.flip);
+	simulate(1,0,HFI_DIAG_INVALID);
+	simulate(-1,1,HFI_DIAG_INVALID);
+	begin(); cfg.foc_sl_erpm_hfi=600; m_motor_1.m_speed_est_fast=80;
+	adc(0,0,1); ended(HFI_DIAG_INVALID);
+	cfg.foc_sl_erpm_hfi=3000; m_motor_1.m_speed_est_fast=0;
+	begin(); adc(3,2,1); ended(HFI_DIAG_OVERCURRENT);
+	begin(); adc(NAN,0,1); ended(HFI_DIAG_INVALID);
+	begin(); adc(0,0,1); adc(0,0,NAN); ended(HFI_DIAG_INVALID);
+	begin(); adc(0,0,1); mcpwm_foc_diag_abort(); ended(HFI_DIAG_ABORT);
+	begin(); fault=true; adc(0,0,1); fault=false; ended(HFI_DIAG_FAULT);
+	begin(); timed_out=true; adc(0,0,1); timed_out=false; ended(HFI_DIAG_FAULT);
+	begin(); kill=true; adc(0,0,1); kill=false; ended(HFI_DIAG_FAULT);
+	begin(); now+=10001; adc(0,0,1); ended(HFI_DIAG_TIMEOUT);
+	begin(); adc(0,0,1); now+=11000; watchdog(&m_motor_1); ended(HFI_DIAG_TIMEOUT);
+	begin(); diag.steps=125; adc(0,0,1); ended(HFI_DIAG_TIMEOUT);
+	begin(); adc(0,0,1); stop_pwm_hw(&m_motor_1); ended(HFI_DIAG_ABORT);
+	begin(); m_motor_1.m_iq_set=1; adc(0,0,1); ended(HFI_DIAG_ABORT);
+	assert(cfg.foc_hfi_voltage_start==20 && cfg.foc_hfi_amb_current==60);
+	printf("PASS: %u one-shot runs stopped, no retries, configuration intact\n",stops);
+}

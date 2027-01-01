@@ -25,6 +25,14 @@
 #include "foc_math.h"
 #include <stdbool.h>
 
+#ifdef HW_HFI_DIAGNOSTIC
+#include "hfi_diagnostic.h"
+bool mcpwm_foc_diag_start(uint32_t sequence, float voltage, float current);
+bool mcpwm_foc_diag_active(void);
+void mcpwm_foc_diag_abort(void);
+hfi_diag_result mcpwm_foc_diag_result(void);
+#endif
+
 // Functions
 void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2);
 void mcpwm_foc_deinit(void);
