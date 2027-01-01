@@ -1628,7 +1628,22 @@ disabled. Both raw channels must remain within 64 counts of 2048 for
 4096 settling samples and 512 averaging samples. A deviation above 8
 counts from the running average resets averaging. Check offsets against
 the known controller and verify voltage independently before any impulse.
-The passive method and timing require validation on hardware.
+Check completion over direct USB with
+`python3 tests/hfi_diagnostic/bench_zero.py --commit <firmware-commit>`.
+This reads COMM_CUSTOM_APP_DATA with the exact payload `ZC01` on bench USB
+only. A positive result requires the done flag, all 4608 consecutive
+samples, idle TIM1 mode bits and agreement between both sums divided by
+512 and the live MC configuration. The default configuration response
+also copies live offsets. It cannot provide an independent reference.
+
+On Mini FSESC 4.20 with phases disconnected at 11.0 V, c8204fa reached
+4139 consecutive samples at most in the first 247691 attempts. There
+were 60 noise resets, 25 idle/driver rejects, 7 bus rejects and no
+range rejects. The done bit stayed clear. The two 2048 defaults were
+still in use. Across 1024 asynchronous USB snapshots the means were
+2049.00 and 2059.78 counts (sample standard deviations 3.84 and 3.42).
+These snapshots are neither consecutive ADC samples nor calibration
+constants. Keep HFI inhibited until passive calibration is validated.
 
 Only USB and UART (115200) are used. The packet filter accepts telemetry,
 configuration reads, COMM_ALIVE, the literal HFI calls documented below,

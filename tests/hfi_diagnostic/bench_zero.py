@@ -1,0 +1,49 @@
+"""Read HW410 bench zero calibration over direct USB without starting HFI."""
+import argparse
+import json
+import struct
+import time
+
+from hfi_trace import usb, require
+
+FIELDS = ("flags samples count peak idle_fail bus_fail range_fail noise_fail "
+          "last_a last_b last_mv sum_a sum_b raw_a raw_b mv ccer ccmr1 ccmr2").split()
+
+
+def read(link, cmd, payload=b""):
+    link.send(bytes([cmd]) + payload)
+    return link.read(cmd, time.monotonic() + 2)
+
+
+def decode(packet, config):
+    require(len(packet) == 80 and packet[:4] == b"ZC01", "Unknown calibration response")
+    require(len(config) == 488 and config[:4] == bytes.fromhex("57ad8f53"), "Unknown MC layout")
+    row = dict(zip(FIELDS, struct.unpack_from(">19I", packet, 4)))
+    row["offsets"] = struct.unpack_from(">2f", config, 280)
+    row["done"] = bool(row["flags"] & 2)
+    row["idle_snapshot"] = (row["flags"] & 61 == 25 and row["ccer"] & 0xfff == 0x111
+                            and row["ccmr1"] & 0x7373 == 0x4040 and row["ccmr2"] & 0x73 == 0x40)
+    row["verified"] = (row["idle_snapshot"] and row["done"] and row["count"] == 4608
+                       and row["offsets"] == (row["sum_a"]/512, row["sum_b"]/512))
+    return row
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--usb", default="auto")
+    parser.add_argument("--commit", required=True)
+    args = parser.parse_args()
+    with usb(args.usb) as link:
+        link.identify(args.commit)
+        require(read(link, 0)[26:].startswith(b"HFI_BENCH\0"), "Expected HFI_BENCH")
+        for _ in range(6):
+            row = decode(read(link, 36, b"ZC01"), read(link, 14))
+            print(json.dumps(row), flush=True)
+            if row["verified"]:
+                return
+            time.sleep(0.4)
+    raise SystemExit("Passive offsets not verified during observation")
+
+
+if __name__ == "__main__":
+    main()
