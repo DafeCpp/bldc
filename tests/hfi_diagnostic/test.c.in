@@ -200,35 +200,36 @@ int main(void) {
 		assert(w.square_a==n && w.square_b==121*n && w.mv==11000*n);
 		assert(w.usb==(k>=20?n:0));
 	}
-	bench_zero z={0};
-	for(int i=0;i<4608;i++) assert(!bench_zero_step(&z,false,2048,2059,11.4f));
-	assert(!bench_zero_step(&z,true,2048,NAN,11.4f) && !z.count);
-	assert(!bench_zero_step(&z,true,2048,2059,10.4f) && !z.count);
-	assert(z.idle_fail==4608 && z.bus_fail==1 && z.range_fail==1);
-	for(int bad=0;bad<5;bad++) {
-		z=(bench_zero){0};
-		for(int i=0;i<4608;i++) {
-			int n=i-4096, jitter=(i%2)?1:-1;
-			float a=2048+jitter, b=2059+jitter;
-			if(n>=0) {
-				if(bad==0) b=2059; // stuck
-				if(bad==1) a=2048+7*jitter; // variance
-				if(bad==2 && n==0) b=2085; // single spike
-				if(bad==3) a+=n/64; // slow drift
-				if(bad==4 && n==511) a=2113; // absolute guard
+	for(int bad=0;bad<=10;bad++) {
+		bench_zero z={0};
+		for(int i=0;i<=37500;i++) {
+			int n=i-25000, jitter=(i%2)?1:-1;
+			float a=2048+jitter, b=2059+jitter, bus=11.4f;
+			bool idle=true;
+			if(n<0) {
+				a=2080; b=2020; // excluded from both means
+				if(bad==9 && n==-20) idle=false;
+			} else {
+				if(bad==0) b=2059;
+				if(bad==1) a=2048+7*jitter;
+				if(bad==2 && n==0) b=2085;
+				if(bad==3) a+=n/1000;
+				if(bad==4 && n==12499) a=2113;
+				if(bad==5 && n==9000) idle=false;
+				if(bad==6 && n==4999) bus=10.4f;
+				if(bad==7 && n==8000) continue;
+				if(bad==8 && n==8000) b=NAN;
 			}
-			assert(!bench_zero_step(&z,true,a,b,11.4f));
-			if(!z.count) break;
+			assert(bench_zero_step(&z,i*4/5,idle,a,b,bus)==(bad==10 && i==37500));
 		}
-		assert(!z.count && !z.a && !z.b && (bad==4 ? z.range_fail : z.noise_fail));
+		if(bad<10) {
+			assert(z.failed && !bench_zero_step(&z,30001,true,2048,2059,11));
+		} else {
+			assert(z.samples==37500 && z.count==12500 && !z.failed);
+			assert(bench_offset(z.a)==2048 && bench_offset(z.b)==2059);
+			assert(z.a==2048*12500 && z.b==2059*12500);
+		}
 	}
-	for(int i=0;i<4608;i++) {
-		int jitter=(i%2)?1:-1;
-		assert(bench_zero_step(&z,true,2048+jitter,2059+3*jitter,11.0f)==(i==4607));
-	}
-	assert(z.count==4608 && z.a/512==2048 && z.b/512==2059);
-	assert(z.channel[0].max_var==1 && z.channel[1].max_var==9);
-	assert(z.channel[1].max_dev==3 && z.channel[1].min_mean==z.channel[1].max_mean);
 #define REPL(expr) bench_packet(COMM_LISP_REPL_CMD,(const unsigned char*)(expr),sizeof(expr))
 	assert(REPL("(hfi-measure 1 0.1 0.2)"));
 	assert(REPL("(hfi-trace-tim1 0 0)"));

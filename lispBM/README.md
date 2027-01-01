@@ -1623,23 +1623,27 @@ The profile uses ±5 A motor current, 5 A input, 0 A requested regeneration,
 10.5–12.6 V and retains stricter speed interlocks. Sampled limits cannot
 bound physical peaks. A zero regen limit cannot prevent all reverse energy.
 
-The bench replaces driven calibration with passive sampling while PWM is
-disabled. Both raw channels must remain within 64 counts of 2048 for
-4096 settling samples and 512 averaging samples. During calibration each sample
-requires idle TIM1 mode bits and no queued duty. In each of eight 64-sample
-blocks both channels must have nonzero population variance at most 36
-counts squared, with no sample further than 24 counts from its block mean.
-Block means must span at most 3 counts per channel over the full window.
-Any violation discards both channels and restarts settling. Check offsets against
-the known controller and verify voltage independently before any impulse.
-Check completion over direct USB with
-`python3 tests/hfi_diagnostic/bench_zero.py --commit <firmware-commit>`.
-This reads COMM_CUSTOM_APP_DATA with the exact payload `ZC02` on bench USB
-only. ZC01 remains available for legacy readers. ZC02 adds both peak
-variances, mean spans and peak deviations. A positive result requires the done flag, all 4608 consecutive
-samples, idle TIM1 mode bits and agreement between both sums divided by
-512 and the live MC configuration. The default configuration response
-also copies live offsets. It cannot provide an independent reference.
+The bench measures passive current offsets with PWM disabled. Time zero
+is the first initialized FOC ADC callback. After at least 4096 consecutive
+qualified settling samples it uses exactly the 12500 samples in [2,3) s.
+Each sample requires idle TIM1 mode bits, no queued duty, a healthy driver,
+10.5–12.6 V and both raw readings within 64 counts of 2048. Each of 100
+blocks of 125 must have nonzero population variance at most 36 counts
+squared, with no sample further than 24 counts from its block mean.
+Block means must span at most 3 counts per channel. If settling is
+incomplete at 2 s, a window check fails, or the sample count is wrong,
+HFI stays inhibited until reboot. No automatic retry.
+
+Use `python3 tests/hfi_diagnostic/bench_zero.py --commit <firmware-commit>`.
+ZC03 reports integer sums, peak variances, mean spans and deviations.
+Flag bit 6 indicates a failed window. Only ZC03 readers should verify
+the new 12500-sample offsets. Legacy ZC01/02 requests return the same
+field layout with the new counts. The default configuration response
+copies live offsets. For independent sum and timing checks use
+`python3 tests/hfi_diagnostic/bench_drift.py --commit <firmware-commit> boot.csv`.
+It compares the totals of four 250 ms windows with the calibration sums.
+
+Earlier measurements with the original timing follow.
 
 On Mini FSESC 4.20 with phases disconnected at 11.0 V, c8204fa reached
 4139 consecutive samples at most in the first 247691 attempts. There

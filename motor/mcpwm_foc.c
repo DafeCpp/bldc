@@ -376,6 +376,7 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 #ifdef HW_HFI_BENCH
 	m_dccal_done = false;
 	bench_adc = (bench_zero){0};
+	memset((void*)&drift, 0, sizeof(drift));
 #endif
 
 	memset((void*)&m_motor_1, 0, sizeof(motor_all_state_t));
@@ -729,7 +730,7 @@ bool mcpwm_foc_bench_drift(unsigned index, uint32_t words[BENCH_DRIFT_WORDS]) {
 void mcpwm_foc_bench_zero_status(uint32_t words[BENCH_ZERO_WORDS]) {
 	utils_sys_lock_cnt();
 	bench_zero z = bench_adc;
-	uint32_t flags = m_init_done | (m_dccal_done << 1) | (bench_updating << 2) |
+	uint32_t flags = (z.failed << 6) | m_init_done | (m_dccal_done << 1) | (bench_updating << 2) |
 			((m_motor_1.m_state == MC_STATE_OFF) << 3) |
 			((m_motor_1.m_pwm_mode == FOC_PWM_DISABLED) << 4) | (!!IS_DRV_FAULT() << 5);
 	float a = m_motor_1.m_currents_adc[0], b = m_motor_1.m_currents_adc[1];
@@ -3413,12 +3414,14 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 				!motor_now->m_duty_next_set && !IS_DRV_FAULT() &&
 				(TIM1->CCER & 0xfff) == 0x111 && (TIM1->CCMR1 & 0x7373) == 0x4040 &&
 				(TIM1->CCMR2 & 0x73) == 0x40;
-		if (!m_dccal_done && bench_zero_step(&bench_adc, idle, curr0, curr1, state_now->v_bus)) {
-			conf_now->foc_offsets_current[0] = bench_adc.a / 512;
-			conf_now->foc_offsets_current[1] = bench_adc.b / 512;
+		uint32_t now = chVTGetSystemTimeX();
+		uint32_t ticks = drift.end ? now - drift.start : 0;
+		if (!m_dccal_done && bench_zero_step(&bench_adc, ticks, idle, curr0, curr1, state_now->v_bus)) {
+			conf_now->foc_offsets_current[0] = bench_offset(bench_adc.a);
+			conf_now->foc_offsets_current[1] = bench_offset(bench_adc.b);
 			m_dccal_done = true;
 		}
-		drift_step(&drift, chVTGetSystemTimeX(), idle, curr0, curr1, state_now->v_bus,
+		drift_step(&drift, now, idle, curr0, curr1, state_now->v_bus,
 				m_dccal_done, USBD1.state == USB_ACTIVE);
 	}
 #endif

@@ -4,6 +4,10 @@
 #include <math.h>
 #include "datatypes.h"
 
+// 10 kHz system clock, 12.5 kHz ADC callbacks on the fixed HW410 profile.
+enum { ZERO_BEGIN = 20000, ZERO_END = 30000, ZERO_N = 12500, ZERO_BLOCK = 125 };
+_Static_assert(ZERO_N % ZERO_BLOCK == 0, "partial zero block");
+
 // ADC inputs are integers. Centering first keeps sums and squares exact in float.
 typedef struct {
 	float sum, squares, low, high;
@@ -12,7 +16,7 @@ typedef struct {
 
 static inline bool bench_block(volatile bench_channel *c, float raw, unsigned n) {
 	float x = raw - 2048;
-	if ((n & 63U) == 0) {
+	if ((n % ZERO_BLOCK) == 0) {
 		c->sum = c->squares = 0;
 		c->low = c->high = x;
 	}
@@ -20,16 +24,16 @@ static inline bool bench_block(volatile bench_channel *c, float raw, unsigned n)
 	c->squares += x * x;
 	if (x < c->low) c->low = x;
 	if (x > c->high) c->high = x;
-	if ((n & 63U) != 63) return true;
+	if ((n % ZERO_BLOCK) != ZERO_BLOCK-1) return true;
 
-	float mean = c->sum / 64;
-	float var = c->squares / 64 - mean * mean;
+	float mean = c->sum / ZERO_BLOCK;
+	float var = c->squares / ZERO_BLOCK - mean * mean;
 	float dev = mean - c->low;
 	if (c->high - mean > dev) dev = c->high - mean;
-	if (n == 63 || mean < c->min_mean) c->min_mean = mean;
-	if (n == 63 || mean > c->max_mean) c->max_mean = mean;
-	if (n == 63 || var > c->max_var) c->max_var = var;
-	if (n == 63 || dev > c->max_dev) c->max_dev = dev;
+	if (n == ZERO_BLOCK-1 || mean < c->min_mean) c->min_mean = mean;
+	if (n == ZERO_BLOCK-1 || mean > c->max_mean) c->max_mean = mean;
+	if (n == ZERO_BLOCK-1 || var > c->max_var) c->max_var = var;
+	if (n == ZERO_BLOCK-1 || dev > c->max_dev) c->max_dev = dev;
 	// Reject stuck channels, excess noise, spikes and cumulative drift.
 	return var > 0 && var <= 36 && dev <= 24 && c->max_mean - c->min_mean <= 3;
 }
@@ -39,12 +43,27 @@ typedef struct {
 	unsigned count, peak, samples;
 	unsigned idle_fail, bus_fail, range_fail, noise_fail;
 	float last_a, last_b, last_bus;
-	float a, b;
+	uint32_t a, b;
+	unsigned settled;
+	bool failed;
 } bench_zero;
 
-// Sample the two current amplifiers with PWM disabled. Wait for 4096
-// consecutive stable inputs, then average 512 fresh V0 samples.
-static inline bool bench_zero_step(volatile bench_zero *z, bool idle, float a, float b, float bus) {
+// Keep the full integer sum for USB. Subtract the midpoint before converting
+// to float because a 12500-sample raw total exceeds 24 significant bits.
+static inline float bench_offset(uint32_t sum) {
+	return 2048.0f + ((int32_t)sum - 2048 * ZERO_N) / (float)ZERO_N;
+}
+
+// Measure only [2,3) seconds from the first initialized ADC callback. An
+// invalid window stays inhibited until reboot, never silently moving later.
+static inline bool bench_zero_step(volatile bench_zero *z, uint32_t ticks,
+		bool idle, float a, float b, float bus) {
+	if (z->failed) return false;
+	if (ticks >= ZERO_END) {
+		z->failed = ticks != ZERO_END || z->count != ZERO_N || !idle ||
+				!(bus >= 10.5f && bus <= 12.6f);
+		return !z->failed;
+	}
 	z->samples++;
 	z->last_a = a;
 	z->last_b = b;
@@ -55,25 +74,22 @@ static inline bool bench_zero_step(volatile bench_zero *z, bool idle, float a, f
 		z->bus_fail++;
 	} else if (!(fabsf(a - 2048) <= 64 && fabsf(b - 2048) <= 64)) {
 		z->range_fail++;
-	} else {
-		// Only consecutive qualified samples contribute to the average.
-		if (++z->count <= 4096) {
-			if (z->count > z->peak) z->peak = z->count;
-			return false;
-		}
-		unsigned n = z->count - 4097;
-		bool ok_a = bench_block(&z->channel[0], a, n);
-		bool ok_b = bench_block(&z->channel[1], b, n);
+	} else if (ticks < ZERO_BEGIN) {
+		z->settled++;
+		return false;
+	} else if (z->settled >= 4096 && z->count < ZERO_N) {
+		bool ok_a = bench_block(&z->channel[0], a, z->count);
+		bool ok_b = bench_block(&z->channel[1], b, z->count);
 		if (ok_a && ok_b) {
-			z->a += a;
-			z->b += b;
-			if (z->count > z->peak) z->peak = z->count;
-			return n == 511;
+			z->a += (uint32_t)a;
+			z->b += (uint32_t)b;
+			z->peak = ++z->count;
+			return false;
 		}
 		z->noise_fail++;
 	}
-	z->count = 0;
-	z->a = z->b = 0;
+	z->settled = 0;
+	z->failed = ticks >= ZERO_BEGIN;
 	return false;
 }
 

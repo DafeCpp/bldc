@@ -19,6 +19,15 @@ class BenchZeroTest(unittest.TestCase):
         self.assertTrue(row["verified"])
         self.assertEqual(row["mean_span"], [0.8125, 0.84375])
 
+    def test_delayed(self):
+        self.words[1:4] = [37500, 12500, 12500]
+        self.words[11:13] = [25607513, 25742019]
+        struct.pack_into(">2f", self.conf, 280, 25607513/12500, 25742019/12500)
+        for flags, ok in [(27, True), (25, False), (91, False)]:
+            self.words[0] = flags
+            packet = b"ZC03" + struct.pack(">25I", *self.words)
+            self.assertEqual(decode(packet, self.conf)["verified"], ok)
+
     def test_bad_status(self):
         for index, value in [(0, 25), (2, 4607), (10, 10499), (11, 1049271),
                              (16, 0x555), (19, 0), (20, 36*4096+1),

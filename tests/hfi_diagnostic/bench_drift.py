@@ -25,7 +25,7 @@ def capture(link, commit):
     while window(link, 0)[0] < 91:
         require(time.monotonic() < deadline, 'Incomplete trace')
         time.sleep(1)
-    status = decode(read(link, 36, b'ZC02'), read(link, 14))
+    status = decode(read(link, 36, b'ZC02' if commit == FW else b'ZC03'), read(link, 14))
     require(status['idle_snapshot'], 'Expected idle TIM1')
     rows = []
     end = 0
@@ -42,6 +42,13 @@ def capture(link, commit):
             row['mean_'+k] = total/n if n else None
             row['sd_'+k] = math.sqrt(max(0, sq/n - (total/n-2048)**2)) if n else None
         rows.append(row)
+    if commit != FW and status["verified"]:
+        selected = [r for r in rows if 2000 <= r["start_ms"] < 3000]
+        require(cal == 30000 and sum(r["n"] for r in selected) == 12500
+                and all(r["rejected"] == 0 for r in selected), "Window mismatch")
+        for k in "ab":
+            require(sum(round(r["n"]*r["mean_"+k]) for r in selected) == status["sum_"+k],
+                    "ADC sum mismatch")
     return rows
 
 

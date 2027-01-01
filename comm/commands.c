@@ -225,7 +225,7 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 			return;
 		}
 		if (reply_func == comm_usb_send_packet && len == 4 &&
-				(!memcmp(data, "ZC01", 4) || !memcmp(data, "ZC02", 4))) {
+				(!memcmp(data, "ZC01", 4) || !memcmp(data, "ZC02", 4) || !memcmp(data, "ZC03", 4))) {
 			uint32_t words[BENCH_ZERO_WORDS];
 			unsigned char response[5 + sizeof(words)] = {COMM_CUSTOM_APP_DATA, 'Z', 'C', '0', data[3]};
 			unsigned count = data[3] == '1' ? BENCH_ZERO_V1_WORDS : BENCH_ZERO_WORDS;
