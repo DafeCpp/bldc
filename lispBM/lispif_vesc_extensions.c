@@ -2214,6 +2214,49 @@ static lbm_value ext_foc_est_ind(lbm_value *args, lbm_uint argn) {
 }
 
 #ifdef HW_HFI_DIAGNOSTIC
+static bool trace_integer(lbm_value v) {
+	return lbm_type_of(v) == LBM_TYPE_U || lbm_type_of(v) == LBM_TYPE_U32 ||
+			(lbm_type_of(v) == LBM_TYPE_I && lbm_dec_as_i32(v) >= 0);
+}
+
+static lbm_value ext_hfi_trace_info(lbm_value *args, lbm_uint argn) {
+	(void)args;
+	LBM_CHECK_ARGN(0);
+	hfi_trace_info r = mcpwm_foc_trace_info();
+	if (!r.sequence) return ENC_SYM_NIL;
+	return lbm_heap_allocate_list_init(13, lbm_enc_u32(r.sequence), lbm_enc_u(r.count),
+			lbm_enc_u(r.written), lbm_enc_u(r.snapshots), lbm_enc_u(r.errors),
+			r.pending ? ENC_SYM_TRUE : ENC_SYM_NIL, lbm_enc_i(r.start), lbm_enc_i(r.first),
+			lbm_enc_i(r.pulse_on), lbm_enc_i(r.pulse_off), lbm_enc_i(r.last),
+			lbm_enc_i(r.stop), lbm_enc_i(r.verified));
+}
+
+static lbm_value ext_hfi_trace_row(lbm_value *args, lbm_uint argn) {
+	LBM_CHECK_ARGN_NUMBER(2);
+	hfi_trace_row r;
+	if (!trace_integer(args[0]) || !trace_integer(args[1]) ||
+			!mcpwm_foc_trace_row(lbm_dec_as_u32(args[0]), lbm_dec_as_u32(args[1]), &r)) {
+		return ENC_SYM_NIL;
+	}
+	return lbm_heap_allocate_list_init(16, lbm_enc_u(r.us), lbm_enc_float(r.ia),
+			lbm_enc_float(r.ib), lbm_enc_float(r.ic), lbm_enc_float(r.id), lbm_enc_float(r.iq),
+			lbm_enc_float(r.id_ref), lbm_enc_float(r.iq_ref), lbm_enc_float(r.angle),
+			lbm_enc_float(r.injection), lbm_enc_i(r.write_us), lbm_enc_u(r.ccr1),
+			lbm_enc_u(r.ccr2), lbm_enc_u(r.ccr3), lbm_enc_u(r.pwm), lbm_enc_u(r.controlled));
+}
+
+static lbm_value ext_hfi_trace_tim1(lbm_value *args, lbm_uint argn) {
+	LBM_CHECK_ARGN_NUMBER(2);
+	hfi_tim1 r;
+	if (!trace_integer(args[0]) || !trace_integer(args[1]) ||
+			!mcpwm_foc_trace_tim1(lbm_dec_as_u32(args[0]), lbm_dec_as_u32(args[1]), &r)) {
+		return ENC_SYM_NIL;
+	}
+	return lbm_heap_allocate_list_init(10, lbm_enc_u(r.us), lbm_enc_u(r.errors),
+			lbm_enc_u(r.ccmr1), lbm_enc_u(r.ccmr2), lbm_enc_u(r.ccer), lbm_enc_u(r.bdtr),
+			lbm_enc_u(r.cr1), lbm_enc_u(r.cr2), lbm_enc_u(r.arr), lbm_enc_u(r.psc));
+}
+
 static lbm_value ext_hfi_measure(lbm_value *args, lbm_uint argn) {
 	LBM_CHECK_ARGN_NUMBER(3);
 	// The ticket must be an integer. A rejected request never queues a retry.
@@ -6621,6 +6664,9 @@ void lispif_load_vesc_extensions(bool main_found) {
 		lbm_add_extension("get-est-res", ext_foc_est_res);
 		lbm_add_extension("get-est-ind", ext_foc_est_ind);
 #ifdef HW_HFI_DIAGNOSTIC
+		lbm_add_extension("hfi-trace-info", ext_hfi_trace_info);
+		lbm_add_extension("hfi-trace-row", ext_hfi_trace_row);
+		lbm_add_extension("hfi-trace-tim1", ext_hfi_trace_tim1);
 		lbm_add_extension("hfi-measure", ext_hfi_measure);
 		lbm_add_extension("hfi-measure-abort", ext_hfi_measure_abort);
 		lbm_add_extension("hfi-measure-result", ext_hfi_measure_result);

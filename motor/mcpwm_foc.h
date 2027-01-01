@@ -29,6 +29,11 @@
 #include "hfi_diagnostic.h"
 bool mcpwm_foc_diag_start(uint32_t sequence, float voltage, float current);
 bool mcpwm_foc_diag_active(void);
+bool mcpwm_foc_diag_busy(void);
+void mcpwm_foc_diag_interrupt(void);
+hfi_trace_info mcpwm_foc_trace_info(void);
+bool mcpwm_foc_trace_row(uint32_t sequence, unsigned index, hfi_trace_row *row);
+bool mcpwm_foc_trace_tim1(uint32_t sequence, unsigned index, hfi_tim1 *regs);
 void mcpwm_foc_diag_abort(void);
 hfi_diag_result mcpwm_foc_diag_result(void);
 #endif

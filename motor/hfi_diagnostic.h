@@ -27,6 +27,43 @@ typedef struct {
 	uint32_t elapsed_us;
 } hfi_diag_result;
 
+// All times relative to request, in microseconds. -1 denotes a missing event.
+typedef struct {
+	uint32_t us;
+	float ia, ib, ic, id, iq, id_ref, iq_ref, angle, injection;
+	int32_t write_us;
+	uint16_t ccr1, ccr2, ccr3;
+	uint8_t pwm, controlled;
+} hfi_trace_row;
+
+typedef struct {
+	uint32_t us;
+	uint16_t ccmr1, ccmr2, ccer, bdtr, cr1, cr2, arr, psc;
+	unsigned errors;
+} hfi_tim1;
+
+typedef struct {
+	uint32_t sequence;
+	unsigned count, written, snapshots, errors;
+	int32_t start, first, pulse_on, pulse_off, last, stop, verified;
+	bool pending;
+} hfi_trace_info;
+
+// STM32F405 RM0090 TIM1. Only examine channels 1..3. HW410 uses
+// active-high outputs, forced inactive on shutdown, PWM1 while driving.
+// CCPC means readback alone cannot establish the state at the MOSFETs.
+static inline unsigned hfi_tim1_errors(const hfi_tim1 *r, bool on, unsigned top) {
+	unsigned mode = on ? 0x60 : 0x40;
+	unsigned e = 0;
+	if ((r->ccmr1 & 0x7373) != mode * 0x101 || (r->ccmr2 & 0x73) != mode) e |= 1;
+	if ((r->ccer & 0x0fff) != (on ? 0x555 : 0x111)) e |= 2;
+	// MOE remains set in normal stop. AOE, break enable and locks are off.
+	if ((r->bdtr & 0xd300) != 0x8000) e |= 4;
+	if ((r->cr1 & 0x006b) != 0x21 || !(r->cr2 & 1)) e |= 8;
+	if (r->arr != top || r->psc != 0) e |= 16;
+	return e;
+}
+
 static inline bool hfi_diag_request_valid(const volatile hfi_diag_result *d,
 		uint32_t sequence, float voltage, float current) {
 	return d->status != HFI_DIAG_RUNNING && sequence != 0 && sequence == d->sequence + 1 &&

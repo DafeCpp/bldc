@@ -1623,7 +1623,8 @@ request at a time. Use the previous sequence plus one (first is 1 after
 boot), 0.1–0.4 V injection and 0.1–0.5 A positive Id. These are experimental
 software bounds. A return value of `t` means accepted, `nil` means refused.
 There is no queue, automatic retry, flash write or transition to traction.
-Abort is idempotent. Ordinary motor commands are blocked only during the run.
+Abort is idempotent. Ordinary motor commands and new measurements are blocked during the run
+and until the delayed TIM1 checks finish (normally another 100 ms).
 
 Requires an idle calibrated sensorless FOC motor below 50 eRPM, PWM off,
 25 kHz switching with V0 sampling, UART app, live timeout with zero brake,
@@ -1660,6 +1661,69 @@ proposed correction. This estimate is diagnostic only.
 
 Run `python3 tests/hfi_diagnostic/run.py` from the repository root for the
 host simulation with a fake clock and PWM output.
+
+#### hfi-trace-info, hfi-trace-row and hfi-trace-tim1 (HW410 fork)
+
+Read-only. No call below starts PWM. Use the sequence returned by
+`hfi-measure-result`. The next accepted measurement replaces the trace.
+Read one row at a time to keep LispBM heap use low.
+
+```clj
+(hfi-trace-info)
+; (sequence rows writes snapshot-mask errors pending start first pulse-on pulse-off last stop verified)
+(hfi-trace-row sequence index)
+; (us ia ib ic id iq id-ref iq-ref angle injection write-us ccr1 ccr2 ccr3 pwm controlled)
+(hfi-trace-tim1 sequence slot)
+; (us errors ccmr1 ccmr2 ccer bdtr cr1 cr2 arr psc)
+```
+
+All times use TIM5 microseconds relative to request acceptance (0).
+Missing event times are -1. Info is nil before the first measurement.
+Start marks the PWM enable command. First and last mark delayed V7 compare
+writes. Pulse edges refer to the Id target. Stop follows the shutdown COM
+event. Verified marks the last observation, including failed checks.
+Use `pulse-off - pulse-on` for the target width. The span between the
+first and last writes excludes any time the last value remains effective.
+These are software timestamps, not physical gate or current durations.
+
+Read rows after shutdown, numbered from 0 to rows minus one (capacity 126).
+A stale sequence, unavailable row or missing snapshot returns nil. Currents
+are in A, angle in electrical radians. PWM is the software mode at sample
+entry (0 disabled, 1 enabled). When controlled is 0 only phase currents,
+entry mode and sample time are valid. Injection is the signed requested HFI
+voltage before vector limiting. Only use CCR values when write-us >= 0.
+Divide each by ARR for the compare ratio. HW410 maps TIM1 channels 1, 2, 3
+to SVM duties 1, 3, 2. At 12500 Hz expect 80 rows and 79 V7 writes for a
+complete measurement. The last sample shuts down before the next write.
+
+Snapshot bits 0 through 5 correspond to preflight, first V7 write, shutdown,
+then 1, 10 and 100 ms after shutdown. The timer thread records actual times.
+Preflight refuses unexpected TIM1 settings without replacing the old trace.
+Use `(hfi-trace-tim1 0 0)` for a live idle check before any request.
+This special read returns time 0 and is unavailable while running, during
+delayed checks or when FOC is uninitialized.
+For a normal pass require measurement status 2, pending nil, snapshot mask
+63, errors 0 and verified >= stop + 100000 (allow 1 us for timestamp reads).
+Read status separately even when errors is zero. After cancellation or a
+fault, check the stop and delayed snapshots independently of the HFI result.
+
+| Error bit value | Meaning |
+|---|---|
+| 1 | Unexpected channel mode or input selection |
+| 2 | Main or complementary enables or polarity mismatch |
+| 4 | Unexpected MOE, AOE, break enable or lock bits |
+| 8 | Unexpected timer mode, counter enable, update disable or CCPC |
+| 16 | Unexpected ARR or prescaler |
+| 32 | Missing or misordered V7 write or trace overflow |
+| 64 | Unexpected PWM, brake, running state or pending duty during verification |
+| 128 | Observation more than 2 ms late |
+| 256 | Configuration change or deinit interrupted verification |
+
+Errors accumulate across observations. Active capture errors abort at the
+next V0 check. Post-stop checks only report discrepancies. Normal shutdown
+keeps CEN and MOE set and forces OC1..3 inactive with complementary outputs
+disabled. Register snapshots cannot exclude a transient between observations
+or prove the state of the power switches. Confirm physical switching externally.
 
 #### get-hfi-res
 

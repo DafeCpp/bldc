@@ -597,7 +597,7 @@ void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2) {
 
 void mcpwm_foc_deinit(void) {
 #ifdef HW_HFI_DIAGNOSTIC
-	mcpwm_foc_diag_abort();
+	mcpwm_foc_diag_interrupt();
 #endif
 	if (!m_init_done) {
 		return;
@@ -643,7 +643,7 @@ bool mcpwm_foc_init_done(void) {
 
 void mcpwm_foc_set_configuration(mc_configuration *configuration) {
 #ifdef HW_HFI_DIAGNOSTIC
-	mcpwm_foc_diag_abort();
+	mcpwm_foc_diag_interrupt();
 #endif
 	get_motor_now()->m_conf = configuration;
 	foc_precalc_values((motor_all_state_t*)get_motor_now());
@@ -719,7 +719,140 @@ bool mcpwm_foc_diag_active(void) {
 }
 
 static uint32_t diag_us(void) {
-	return (uint32_t)(timer_seconds_elapsed_since(diag_start_time) * 1.0e6f);
+	return (timer_time_now() - diag_start_time) / TIM5_TICKS_PER_US;
+}
+
+// The final guard can trip before it increments steps. Keep that sample too.
+static volatile hfi_trace_row trace_rows[HFI_DIAG_MAX_STEPS + 1];
+static volatile hfi_tim1 trace_regs[6];
+static volatile hfi_trace_info trace_info;
+static volatile uint32_t trace_stop_time;
+
+bool mcpwm_foc_diag_busy(void) {
+	return mcpwm_foc_diag_active() || trace_info.pending;
+}
+
+static hfi_tim1 trace_read_tim1(bool on, uint32_t us) {
+	hfi_tim1 r = {
+		.us = us, .ccmr1 = TIM1->CCMR1, .ccmr2 = TIM1->CCMR2,
+		.ccer = TIM1->CCER, .bdtr = TIM1->BDTR, .cr1 = TIM1->CR1,
+		.cr2 = TIM1->CR2, .arr = TIM1->ARR, .psc = TIM1->PSC
+	};
+	r.errors = hfi_tim1_errors(&r, on, SYSTEM_CORE_CLOCK / 25000);
+	return r;
+}
+
+static void trace_snapshot(unsigned slot, hfi_tim1 r) {
+	trace_regs[slot] = r;
+	trace_info.errors |= r.errors;
+	trace_info.snapshots |= 1U << slot;
+}
+
+static void trace_sample(float ia, float ib, float ic, uint32_t us, unsigned pwm) {
+	unsigned n = trace_info.count;
+	if (n > HFI_DIAG_MAX_STEPS) {
+		trace_info.errors |= 32;
+		return;
+	}
+	trace_rows[n] = (hfi_trace_row){
+		.us = us, .ia = ia, .ib = ib, .ic = ic, .pwm = pwm, .write_us = -1
+	};
+	trace_info.count = n + 1;
+}
+
+static void trace_control(const motor_all_state_t *motor) {
+	volatile hfi_trace_row *row = &trace_rows[trace_info.count - 1];
+	const motor_state_t *m = &motor->m_motor_state;
+	row->controlled = 1;
+	row->id = m->id;
+	row->iq = m->iq;
+	row->id_ref = m->id_target;
+	row->iq_ref = m->iq_target;
+	row->angle = motor->m_hfi.angle;
+	if (row->id_ref > 0 && trace_info.pulse_on < 0) {
+		trace_info.pulse_on = diag_us();
+	} else if (row->id_ref == 0 && trace_info.pulse_on >= 0 && trace_info.pulse_off < 0) {
+		trace_info.pulse_off = diag_us();
+	}
+}
+
+// Called just after writing the delayed V7 compare values, in timer channel order.
+static void trace_write(bool v7) {
+	uint32_t us = diag_us();
+	if (!v7 || !trace_info.count || trace_info.count != trace_info.written + 1) {
+		trace_info.errors |= 32;
+		return;
+	}
+	volatile hfi_trace_row *row = &trace_rows[trace_info.count - 1];
+	row->write_us = us;
+	row->ccr1 = TIM1->CCR1;
+	row->ccr2 = TIM1->CCR2;
+	row->ccr3 = TIM1->CCR3;
+	if (!trace_info.written) {
+		trace_info.first = us;
+		trace_snapshot(1, trace_read_tim1(true, us));
+	}
+	trace_info.last = us;
+	trace_info.written++;
+}
+
+static void trace_verify(motor_all_state_t *motor) {
+	if (!trace_info.pending) return;
+	static const uint32_t due[] = {1000, 10000, 100000};
+	unsigned i = !(trace_info.snapshots & 8) ? 0 : !(trace_info.snapshots & 16) ? 1 : 2;
+	uint32_t age = (timer_time_now() - trace_stop_time) / TIM5_TICKS_PER_US;
+	if (age < due[i]) return;
+	hfi_tim1 r = trace_read_tim1(false, diag_us());
+	if (motor->m_pwm_mode != FOC_PWM_DISABLED || motor->m_state != MC_STATE_OFF ||
+			motor->m_duty_next_set) r.errors |= 64;
+	if (age - due[i] > 2000) r.errors |= 128;
+	trace_snapshot(3 + i, r);
+	if (i == 2) {
+		trace_info.verified = r.us;
+		trace_info.pending = false;
+	}
+}
+
+// Configuration changes and deinit invalidate outstanding observations.
+void mcpwm_foc_diag_interrupt(void) {
+	utils_sys_lock_cnt();
+	mcpwm_foc_diag_abort();
+	if (trace_info.pending) {
+		trace_info.errors |= 256;
+		trace_info.pending = false;
+	}
+	utils_sys_unlock_cnt();
+}
+
+hfi_trace_info mcpwm_foc_trace_info(void) {
+	utils_sys_lock_cnt();
+	hfi_trace_info info = trace_info;
+	utils_sys_unlock_cnt();
+	return info;
+}
+
+bool mcpwm_foc_trace_row(uint32_t sequence, unsigned index, hfi_trace_row *row) {
+	utils_sys_lock_cnt();
+	bool ok = sequence && sequence == trace_info.sequence && !mcpwm_foc_diag_active() &&
+			index < trace_info.count;
+	if (ok) *row = trace_rows[index];
+	utils_sys_unlock_cnt();
+	return ok;
+}
+
+bool mcpwm_foc_trace_tim1(uint32_t sequence, unsigned index, hfi_tim1 *regs) {
+	utils_sys_lock_cnt();
+	bool ok = sequence && sequence == trace_info.sequence && index < 6 &&
+			(trace_info.snapshots & (1U << index));
+	if (ok) {
+		*regs = trace_regs[index];
+	} else if (!sequence && !index && m_init_done && !mcpwm_foc_diag_busy() &&
+			m_motor_1.m_state == MC_STATE_OFF) {
+		*regs = trace_read_tim1(false, 0);
+		ok = true;
+	}
+	utils_sys_unlock_cnt();
+	return ok;
 }
 
 static bool diag_safe(const motor_all_state_t *motor, float current) {
@@ -754,13 +887,18 @@ static bool diag_safe(const motor_all_state_t *motor, float current) {
 bool mcpwm_foc_diag_start(uint32_t sequence, float voltage, float current) {
 	motor_all_state_t *motor = (motor_all_state_t*)&m_motor_1;
 	utils_sys_lock_cnt();
-	bool ok = hfi_diag_request_valid(&diag, sequence, voltage, current) &&
+	bool ok = !trace_info.pending && hfi_diag_request_valid(&diag, sequence, voltage, current) &&
 			motor->m_state == MC_STATE_OFF && motor->m_pwm_mode == FOC_PWM_DISABLED &&
 			motor->m_current_off_delay == 0.0f && !motor->m_duty_next_set &&
 			isfinite(motor->m_phase_now_observer) && !motor->m_hfi.ready &&
 			fabsf(RADPS2RPM_f(motor->m_pll_speed)) < 50.0f &&
 			fabsf(RADPS2RPM_f(motor->m_speed_est_fast)) < 50.0f &&
 			diag_safe(motor, current) && !mc_interface_try_input();
+	hfi_tim1 pre = {0};
+	if (ok) {
+		pre = trace_read_tim1(false, 0);
+		ok = !pre.errors;
+	}
 	if (ok) {
 		diag = (hfi_diag_result){.sequence = sequence, .voltage = voltage, .current = current};
 		motor->m_hfi.angle = motor->m_phase_now_observer;
@@ -778,6 +916,9 @@ bool mcpwm_foc_diag_start(uint32_t sequence, float voltage, float current) {
 		// Fallback for a stalled ADC handler or timer counter.
 		motor->m_current_off_delay = HFI_DIAG_MAX_US * 1.0e-6f + 0.002f;
 		diag_stop_reason = HFI_DIAG_ABORT;
+		trace_info = (hfi_trace_info){.sequence = sequence, .start = -1, .first = -1,
+			.pulse_on = -1, .pulse_off = -1, .last = -1, .stop = -1, .verified = -1};
+		trace_snapshot(0, pre);
 		diag_start_time = timer_time_now();
 		diag.status = HFI_DIAG_RUNNING;
 		motor->m_state = MC_STATE_RUNNING;
@@ -811,6 +952,7 @@ static void diag_cleanup(motor_all_state_t *motor, hfi_diag_status status) {
 		motor->m_hfi.buffer[7] = diag.diff;
 	}
 	diag.elapsed_us = diag_us();
+	trace_info.pending = true;
 	diag.status = status;
 }
 
@@ -3060,6 +3202,9 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 #endif
 #endif
 
+#ifdef HW_HFI_DIAGNOSTIC
+		if (mcpwm_foc_diag_active()) trace_write(is_v7);
+#endif
 		motor_other->m_i_alpha_sample_next = curr0;
 		motor_other->m_i_beta_sample_next = ONE_BY_SQRT3 * curr0 + TWO_BY_SQRT3 * curr1;
 	}
@@ -3378,7 +3523,11 @@ void mcpwm_foc_adc_int_handler(void *p, uint32_t flags) {
 
 #ifdef HW_HFI_DIAGNOSTIC
 	if (mcpwm_foc_diag_active()) {
-		hfi_diag_status status = hfi_diag_guard(&diag, ia, ib, ic, diag_us());
+		uint32_t us = diag_us();
+		if (trace_info.count != trace_info.written) trace_info.errors |= 32;
+		trace_sample(ia, ib, ic, us, motor_now->m_pwm_mode);
+		hfi_diag_status status = hfi_diag_guard(&diag, ia, ib, ic, us);
+		if (status == HFI_DIAG_RUNNING && trace_info.errors) status = HFI_DIAG_FAULT;
 		if (status == HFI_DIAG_RUNNING && !diag_safe(motor_now, diag.current)) {
 			status = HFI_DIAG_FAULT;
 		}
@@ -4109,6 +4258,7 @@ static void timer_update(motor_all_state_t *motor, float dt) {
 	// field weakening current.
 	utils_sys_lock_cnt();
 #ifdef HW_HFI_DIAGNOSTIC
+	trace_verify(motor);
 	if (mcpwm_foc_diag_active() && (diag_us() >= HFI_DIAG_MAX_US ||
 			motor->m_current_off_delay <= 2.0f * dt)) {
 		diag_stop(motor, HFI_DIAG_TIMEOUT);
@@ -4994,6 +5144,7 @@ static void control_current(motor_all_state_t *motor, float dt) {
 #ifdef HW_HFI_DIAGNOSTIC
 		if (mcpwm_foc_diag_active()) {
 			hfi_voltage = diag.voltage;
+			trace_control(motor);
 		}
 #endif
 		utils_truncate_number_abs(&hfi_voltage, state_m->v_bus * (1.0 - fabsf(state_m->duty_now)) * SQRT3_BY_2 * (2.0 / 3.0) * 0.95);
@@ -5190,6 +5341,13 @@ static void control_current(motor_all_state_t *motor, float dt) {
 					(uint32_t*)&motor->m_duty3_next,
 					(uint32_t*)&state_m->svm_sector); // svm_sector already getting written here. Seems incorrect since it will only be used in the next update, but svm_sector seems unused so no issue.
 			motor->m_duty_next_set = true;
+#ifdef HW_HFI_DIAGNOSTIC
+			if (mcpwm_foc_diag_active()) {
+				// is_samp_n has already toggled for the next pair half.
+				trace_rows[trace_info.count - 1].injection = motor->m_hfi.is_samp_n ?
+						hfi_voltage : -hfi_voltage;
+			}
+#endif
 		}
 	} else {
 #ifdef HW_HAS_DUAL_MOTORS
@@ -5423,6 +5581,13 @@ static void stop_pwm_hw(motor_all_state_t *motor) {
 		TIM_CCxNCmd(TIM1, TIM_Channel_3, TIM_CCxN_Disable);
 
 		TIM_GenerateEvent(TIM1, TIM_EventSource_COM);
+#ifdef HW_HFI_DIAGNOSTIC
+		if (mcpwm_foc_diag_active()) {
+			trace_stop_time = timer_time_now();
+			trace_info.stop = diag_us();
+			trace_snapshot(2, trace_read_tim1(false, trace_info.stop));
+		}
+#endif
 
 #ifdef HW_HAS_DUAL_PARALLEL
 		TIM_SelectOCxM(TIM8, TIM_Channel_1, TIM_ForcedAction_InActive);
@@ -5536,6 +5701,10 @@ static void start_pwm_hw(motor_all_state_t *motor) {
 	}
 
 	motor->m_pwm_mode = FOC_PWM_ENABLED;
+#ifdef HW_HFI_DIAGNOSTIC
+	if (trace_info.pending) trace_info.errors |= 64;
+	if (mcpwm_foc_diag_active() && trace_info.start < 0) trace_info.start = diag_us();
+#endif
 }
 
 static void full_brake_hw(motor_all_state_t *motor) {
@@ -5601,6 +5770,9 @@ static void full_brake_hw(motor_all_state_t *motor) {
 	}
 
 	motor->m_pwm_mode = FOC_PWM_FULL_BRAKE;
+#ifdef HW_HFI_DIAGNOSTIC
+	if (trace_info.pending) trace_info.errors |= 64;
+#endif
 }
 
 static void terminal_plot_hfi(int argc, const char **argv) {
