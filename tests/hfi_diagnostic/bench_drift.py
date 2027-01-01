@@ -8,7 +8,8 @@ from pathlib import Path
 from bench_zero import read, decode
 from hfi_trace import usb, require
 
-FW = 'd06f618a99f577aa2aec2485b9e38f63b1215290'
+FW = '12d91e6ca3ce9ee6c1de483ade65740d81b55666'
+PREVIOUS = 'd06f618a99f577aa2aec2485b9e38f63b1215290'
 LEGACY = 'a4d23643a305d97106eb35c9be2f1b29cee95b96'
 
 
@@ -27,7 +28,7 @@ def capture(link, commit):
         require(time.monotonic() < deadline, 'Incomplete trace')
         time.sleep(1)
     tag = b'ZC02' if commit == LEGACY else (
-        b'ZC03' if commit in (FW, '0e4198dd93c4cabec21983ba4b224357b6b560f3') else b'ZC04')
+        b'ZC03' if commit in (PREVIOUS, '0e4198dd93c4cabec21983ba4b224357b6b560f3') else b'ZC04')
     status = decode(read(link, 36, tag), read(link, 14))
     require(status['idle_snapshot'], 'Expected idle TIM1')
     rows = []

@@ -6,7 +6,8 @@ import struct
 from bench_zero import read, decode
 from hfi_trace import usb, require
 
-FW = '0e4198dd93c4cabec21983ba4b224357b6b560f3'
+FW = '12d91e6ca3ce9ee6c1de483ade65740d81b55666'
+PREVIOUS = '0e4198dd93c4cabec21983ba4b224357b6b560f3'
 
 
 def packet(link, i):
@@ -31,7 +32,7 @@ def runs(events):
 def capture(link, commit):
     link.identify(commit)
     require(read(link, 0)[26:].startswith(b'HFI_BENCH\0'), 'Not bench firmware')
-    z = decode(read(link, 36, b'ZC03' if commit == FW else b'ZC04'), read(link, 14))
+    z = decode(read(link, 36, b'ZC03' if commit == PREVIOUS else b'ZC04'), read(link, 14))
     require(z['idle_snapshot'], 'Not idle')
     h = packet(link, 65535)
     n, hits, cap, rejected, span, low, high, hz = h
