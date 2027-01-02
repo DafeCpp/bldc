@@ -25,6 +25,29 @@
 #include "foc_math.h"
 #include <stdbool.h>
 
+#ifdef HW_HFI_BENCH
+bool mcpwm_foc_bench_spike(unsigned index, uint32_t words[8]);
+enum { BENCH_DRIFT_WORDS = 11 };
+bool mcpwm_foc_bench_drift(unsigned index, uint32_t words[BENCH_DRIFT_WORDS]);
+enum { BENCH_ZERO_V1_WORDS = 19, BENCH_ZERO_V3_WORDS = 25, BENCH_ZERO_WORDS = 31 };
+void mcpwm_foc_bench_zero_status(uint32_t words[BENCH_ZERO_WORDS]);
+bool mcpwm_foc_bench_begin_update(bool erase);
+bool mcpwm_foc_bench_updating(void);
+void mcpwm_foc_bench_estop(void);
+#endif
+#ifdef HW_HFI_DIAGNOSTIC
+#include "hfi_diagnostic.h"
+bool mcpwm_foc_diag_start(uint32_t sequence, float voltage, float current);
+bool mcpwm_foc_diag_active(void);
+bool mcpwm_foc_diag_busy(void);
+void mcpwm_foc_diag_interrupt(void);
+hfi_trace_info mcpwm_foc_trace_info(void);
+bool mcpwm_foc_trace_row(uint32_t sequence, unsigned index, hfi_trace_row *row);
+bool mcpwm_foc_trace_tim1(uint32_t sequence, unsigned index, hfi_tim1 *regs);
+void mcpwm_foc_diag_abort(void);
+hfi_diag_result mcpwm_foc_diag_result(void);
+#endif
+
 // Functions
 void mcpwm_foc_init(mc_configuration *conf_m1, mc_configuration *conf_m2);
 void mcpwm_foc_deinit(void);

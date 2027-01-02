@@ -1,0 +1,366 @@
+/* Host-only test fixture. No motor or USB access. */
+#include <assert.h>
+#include <stdio.h>
+#include "motor/foc_math.h"
+#include "motor/hfi_diagnostic.h"
+#define HW_HFI_DIAGNOSTIC
+#define FOC_CONTROL_LOOP_FREQ_DIVIDER 1
+#define RADPS2RPM_f(x) ((x)*9.5493f)
+#define SQRT3_BY_2 0.8660254f
+#define FOC_PROFILE_LINE_FINE()
+#define CURRENT_FILTER_ON()
+#define IS_DRV_FAULT() fault
+#define mc_interface_get_fault() FAULT_CODE_NONE
+#define timeout_has_timeout() timed_out
+#define timeout_kill_sw_active() kill
+#define timeout_get_timeout_msec() 1000
+#define timeout_get_brake_current() 0
+#define virtual_motor_is_connected() false
+#define app_get_configuration() (&app)
+#define mc_interface_temp_fet_filtered() 30
+#define mc_interface_try_input() locked
+#define utils_sys_lock_cnt() ++locks
+#define utils_sys_unlock_cnt() --locks
+#define TIM5_TICKS_PER_US 14U
+#define timer_time_now() (now*TIM5_TICKS_PER_US)
+#define utils_map(x,a,b,c,d) ((c)+((x)-(a))*((d)-(c))/((b)-(a)))
+#define utils_truncate_number_abs(x,l) (*(x)=fminf(*(x),l))
+static unsigned now, locks, stops;
+static bool fault, timed_out, kill, locked, m_dccal_done=true, m_init_done=true;
+static app_configuration app={.app_to_use=APP_UART};
+static mc_configuration cfg={
+	.motor_type=MOTOR_TYPE_FOC, .cc_min_current=.05f, .foc_sl_erpm_hfi=3000,
+	.foc_hfi_amb_tres=15, .foc_hfi_obs_ovr_sec=.001f,
+	.foc_current_kp=.0085f, .foc_current_ki=31, .foc_hfi_gain=.3f, .foc_hfi_max_err=.3f,
+	.l_current_max=10,.l_current_max_scale=.5f,.lo_current_max=5,
+	.lo_in_current_max=5,.l_min_vin=8,.l_max_vin=50,
+	.foc_hfi_voltage_start=20,.foc_hfi_amb_current=60,.foc_hfi_start_samples=5
+};
+static motor_all_state_t m_motor_1={.m_conf=&cfg,.p_fs=12500,.p_inv_ld_lq=-25000,
+	.m_motor_state.v_bus=11.4f};
+static void stop_pwm_hw(motor_all_state_t *motor);
+#define SYSTEM_CORE_CLOCK 168000000
+static struct {
+	unsigned CCMR1, CCMR2, CCER, BDTR, CR1, CR2, ARR, PSC, CCR1, CCR2, CCR3;
+} regs = {0x4848,0x6848,0x1111,0x8c38,0xb1,1,6720,0,100,200,300};
+#define TIM1 (&regs)
+void mcpwm_foc_diag_abort(void);
+#ifdef HW_HFI_BENCH
+#include "motor/bench_guard.h"
+#include "motor/bench_drift.h"
+#include "motor/bench_spikes.h"
+#include "comm/bench_filter.h"
+#undef HW_HFI_BENCH
+#undef IS_DRV_FAULT
+#include "hwconf/other/vesc4/hw_410_bench.h"
+#undef IS_DRV_FAULT
+#define IS_DRV_FAULT() fault
+static bool bench_updating, bench_estop;
+#define mc_interface_bench_ready() (!locked)
+#endif
+@encoder@
+@api@
+static void stop_pwm_hw(motor_all_state_t *motor) {
+	stops++;
+	motor->m_id_set=motor->m_iq_set=0;
+	regs.CCMR1=0x4848; regs.CCMR2=0x6848; regs.CCER=0x1111;
+	@shutdown@
+	@off@
+}
+static void watchdog(motor_all_state_t *motor) {
+	float dt=.001f;
+	@timer@
+}
+static unsigned pulse_steps;
+static void adc(float ia,float ib,float di_d) {
+	motor_all_state_t *motor=&m_motor_1,*motor_now=motor;
+	motor_state_t *state_m=&motor->m_motor_state;
+	mc_configuration *conf_now=&cfg;
+	float ic=-ia-ib, abs_rpm=0;
+	@guard@
+	if (motor->m_state!=MC_STATE_RUNNING) return;
+	float id_set_tmp=0, iq_set_tmp=1;
+	@targets@
+	state_m->iq_target=iq_set_tmp;
+	state_m->id_target=id_set_tmp;
+	@gate@
+	assert(do_hfi && hfi_to_use==FOC_SENSOR_MODE_HFI_V5);
+	foc_correct_encoder(0, motor->m_hfi.angle, motor->m_speed_est_fast, cfg.foc_sl_erpm_hfi, motor);
+	@voltage@
+	assert(hfi_voltage==.4f && state_m->iq_target==0);
+	assert(id_set_tmp==((diag.steps>16 && diag.steps<=48)?.5f:0));
+	if (id_set_tmp>0) pulse_steps++;
+	if (motor->m_hfi.is_samp_n) {
+		@sample@
+	}
+	motor->m_hfi.is_samp_n=!motor->m_hfi.is_samp_n;
+	@queue@
+	if (motor->m_pwm_mode!=FOC_PWM_ENABLED) {
+		regs.CCMR1=0x6868; regs.CCMR2=0x6868; regs.CCER=0x1555;
+		motor->m_pwm_mode=FOC_PWM_ENABLED;
+		@enable@
+	}
+	bool is_v7=true;
+	now+=40;
+	@write@
+	now-=40;
+	motor->m_duty_next_set=true;
+}
+static void begin(void) {
+	uint32_t n=diag.sequence+1;
+	assert(mcpwm_foc_diag_start(n,.4f,.5f));
+	assert(!mcpwm_foc_diag_start(n+1,.4f,.5f));
+	assert(!m_motor_1.m_hfi.buffer[5] && diag.pairs==0);
+	hfi_trace_row row;
+	assert(!mcpwm_foc_trace_row(n,0,&row));
+	hfi_tim1 live;
+	assert(!mcpwm_foc_trace_tim1(0,0,&live));
+	assert(trace_info.snapshots==1 && !trace_info.count && !trace_info.errors);
+	pulse_steps=0;
+}
+static void ended(hfi_diag_status expected) {
+	hfi_diag_result r=mcpwm_foc_diag_result();
+	assert(!locks && r.status==expected && stops==r.sequence);
+	assert(m_motor_1.m_pwm_mode==FOC_PWM_DISABLED && m_motor_1.m_state==MC_STATE_OFF);
+	assert(!m_motor_1.m_duty_next_set && !m_motor_1.m_motor_state.id_target);
+	assert(!m_motor_1.m_motor_state.iq_target && !m_motor_1.m_current_off_delay);
+	assert(!mcpwm_foc_diag_start(r.sequence,.4f,.5f));
+	mcpwm_foc_diag_abort();
+	assert(stops==r.sequence);
+	assert(mcpwm_foc_diag_busy() && !mcpwm_foc_diag_start(r.sequence+1,.4f,.5f));
+	assert(trace_info.pending && (trace_info.snapshots & 5)==5);
+	now+=999; watchdog(&m_motor_1); assert(!(trace_info.snapshots & 8));
+	now+=2; watchdog(&m_motor_1); assert(trace_info.snapshots & 8);
+	now+=9000; watchdog(&m_motor_1); assert(trace_info.snapshots & 16);
+	now+=90000; watchdog(&m_motor_1);
+	assert(!mcpwm_foc_diag_busy() && (trace_info.snapshots & 32));
+	assert((unsigned)trace_info.verified >= r.elapsed_us+100000);
+}
+static void simulate(float a,float b,hfi_diag_status status) {
+	begin();
+	for(int i=0;i<80;i++) {
+		now+=80;
+		adc(1,-.4f,(i<16 || (i>=16 && i<20) || (i>=48 && i<52))?9:(i<48?a:b));
+	}
+	ended(status);
+	assert(diag.pairs==40 && diag.steps==80 && pulse_steps==32 && diag.peak==1);
+	assert(diag.elapsed_us>=6399 && diag.elapsed_us<=6401);
+	hfi_trace_info t=mcpwm_foc_trace_info();
+	assert(t.count==80 && t.written==79 && t.snapshots==63 && !t.errors);
+	assert(t.start==80 && t.first==120 && t.last==6360 && t.stop==6400);
+	assert(t.pulse_on==1360 && t.pulse_off==3920);
+	hfi_trace_row row;
+	hfi_tim1 snap;
+	for (unsigned i=0;i<80;i++) {
+		assert(mcpwm_foc_trace_row(t.sequence,i,&row));
+		assert(row.controlled && row.ia==1 && row.ib==-.4f && row.iq_ref==0);
+		assert(row.id_ref==((i>=16 && i<48)?.5f:0));
+		if (i<79) {
+			assert(row.injection==(i%2?-.4f:.4f) && row.write_us==(int)row.us+40);
+			assert(row.ccr1==100 && row.ccr2==200 && row.ccr3==300);
+		} else assert(!row.injection && row.write_us==-1);
+	}
+	for (unsigned i=0;i<6;i++) {
+		assert(mcpwm_foc_trace_tim1(t.sequence,i,&snap) && !snap.errors);
+		assert(snap.ccer==(i==1?0x1555:0x1111));
+	}
+	assert(!mcpwm_foc_trace_tim1(t.sequence,32,&snap));
+	assert(!mcpwm_foc_trace_row(t.sequence,80,&row));
+	assert(!mcpwm_foc_trace_row(t.sequence-1,0,&row));
+	if(status==HFI_DIAG_OK) {
+		assert(fabsf(diag.diff-(b-a)/b)<1e-5f && m_motor_1.m_hfi.buffer[7]==diag.diff);
+	}
+}
+int main(void) {
+#ifdef HW_HFI_BENCH
+	cfg.l_current_max=MCCONF_L_CURRENT_MAX;
+	cfg.l_current_min=MCCONF_L_CURRENT_MIN;
+	cfg.l_abs_current_max=MCCONF_L_MAX_ABS_CURRENT;
+	cfg.l_in_current_max=MCCONF_L_IN_CURRENT_MAX;
+	cfg.l_in_current_min=MCCONF_L_IN_CURRENT_MIN;
+	cfg.l_current_max_scale=cfg.l_current_min_scale=1;
+	cfg.l_battery_cut_start=MCCONF_L_BATTERY_CUT_START;
+	cfg.l_battery_cut_end=MCCONF_L_BATTERY_CUT_END;
+	cfg.l_min_erpm=MCCONF_L_RPM_MIN;
+	cfg.l_max_erpm=MCCONF_L_RPM_MAX;
+	cfg.si_motor_poles=MCCONF_SI_MOTOR_POLES;
+	cfg.si_battery_cells=MCCONF_SI_BATTERY_CELLS;
+	cfg.foc_hfi_amb_current=MCCONF_FOC_HFI_AMB_CURRENT;
+	cfg.foc_hfi_voltage_start=MCCONF_FOC_HFI_VOLTAGE_START;
+	assert(bench_limits(&cfg) && APPCONF_APP_TO_USE==APP_UART && MCCONF_FOC_OFFSETS_CAL_MODE==0);
+	static spike_log log;
+	for (unsigned i=0;i<ZERO_N+ZERO_BLOCK;i++) {
+		int b=(i==124 || i==125 || i==ZERO_N-1)?2019:2059;
+		spike_step(&log,ZERO_BEGIN+i*4/5,0xfffffff0U+i*1120,true,i==0?2078:2048,b);
+	}
+	assert(log.complete && log.samples==12500 && log.hits==4 && !log.rejected);
+	assert(log.min_dt==1120 && log.max_dt==1120 && log.events[3].time==12499*1120);
+	assert(log.events[0].index==0 && log.events[1].index==124 && log.events[2].index==125);
+	assert(log.events[3].index==12499 && log.events[3].sum_b==2059*125-40);
+	memset(&log,0,sizeof(log));
+	for (unsigned i=0;i<ZERO_N+ZERO_BLOCK;i++)
+		spike_step(&log,ZERO_BEGIN+i*4/5,i*1120,i!=17,2048,i%2?2100:2010);
+	assert(log.complete && log.hits==ZERO_N && log.rejected==1);
+	static bench_drift drift;
+	for (unsigned i=0;i<750010;i++) {
+		drift_step(&drift,1234+i*4/5,i!=0,2049,2059,11,i>=4650,i>=12500);
+	}
+	assert(drift.complete==91 && drift.calibrated==3720 && drift.start==1234);
+	assert(drift.win[0].rejected==1 && drift.win[0].n==624);
+	for (int k=1;k<91;k++) {
+		drift_window w=drift.win[k];
+		unsigned n=k<20?625:k<36?3125:12500;
+		assert(w.n==n && w.sum_a==2049*n && w.sum_b==2059*n);
+		assert(w.square_a==n && w.square_b==121*n && w.mv==11000*n);
+		assert(w.usb==(k>=20?n:0));
+	}
+	for(int bad=0;bad<=10;bad++) {
+		bench_zero z={0};
+		for(int i=0;i<=37500;i++) {
+			int n=i-25000, jitter=(i%2)?1:-1;
+			float a=2048+jitter, b=2059+jitter, bus=11.4f;
+			bool idle=true;
+			if(n<0) {
+				a=2080; b=2020; // excluded from both means
+				if(bad==9 && n==-20) idle=false;
+			} else {
+				if(bad==0) b=2059;
+				if(bad==1) a=2048+7*jitter;
+				if(bad==2 && n<2) b=2090;
+				if(bad==3) a+=n/1000;
+				if(bad==4 && n==12499) a=2113;
+				if(bad==5 && n==9000) idle=false;
+				if(bad==6 && n==4999) bus=10.4f;
+				if(bad==7 && n==8000) continue;
+				if(bad==8 && n==8000) b=NAN;
+			}
+			assert(bench_zero_step(&z,i*4/5,idle,a,b,bus)==(bad==10 && i==37500));
+		}
+		if(bad<10) {
+			assert(z.failed && !bench_zero_step(&z,30001,true,2048,2059,11));
+		} else {
+			assert(z.samples==37500 && z.count==12500 && !z.failed);
+			assert(bench_offset(z.a,0)==2048 && bench_offset(z.b,0)==2059);
+			assert(z.a==2048*12500 && z.b==2059*12500);
+		}
+	}
+	// Isolated, repeated, boundary, excessive and simultaneous peaks.
+	for (int mode=0;mode<9;mode++) {
+		bench_zero z={.settled=4096};
+		unsigned sa=0, sb=0;
+		for (unsigned i=0;i<ZERO_N;i++) {
+			int a=2048+(i%2), b=2059-(i%2);
+			if (i==124 || i==3459 || i==12499) b-=40;
+			if (mode==1 && i==125) a+=32;
+			if (mode==2 && i==201) b-=30;
+			if (mode==3 && i==4000) b-=31;
+			if (mode==4 && i==123) b+=30;
+			if (mode==5 && i==124) a+=30;
+			if (mode==6 && i<124) b=2059;
+			if (mode==7 && i==123) b=2019;
+			if (mode==8 && i>=5000) b+=5;
+			if (i/125!=0 && i/125!=27 && i/125!=99) { sa+=a; sb+=b; }
+			assert(!bench_zero_step(&z,ZERO_BEGIN+i*4/5,true,a,b,11));
+		}
+		assert(bench_zero_step(&z,ZERO_END,true,2048,2059,11)==(mode==0));
+		if (!mode) {
+			assert(z.dropped==3 && z.blocks[0]==0 && z.blocks[1]==27 && z.blocks[2]==99);
+			assert(sa==z.a && sb==z.b && z.count==12500);
+			assert(fabs(bench_offset(z.a,3)-sa/12125.0)<0.00013);
+		} else assert(z.failed);
+	}
+#define REPL(expr) bench_packet(COMM_LISP_REPL_CMD,(const unsigned char*)(expr),sizeof(expr))
+	assert(REPL("(hfi-measure 1 0.1 0.2)"));
+	assert(REPL("(hfi-trace-tim1 0 0)"));
+	assert(REPL("(print (cons 1234567 (hfi-trace-row 1u32 0)) (cons 1234568 (hfi-trace-info)))"));
+	assert(!REPL("(print (cons 1 (hfi-measure 1 0.1 0.2)))"));
+	assert(!REPL("(hfi-measure 1 0.1 0.2) (set-current 1)"));
+	assert(!REPL("(hfi-trace-info)\0(set-current 1)"));
+	assert(!REPL("(set-current 1)") && !REPL("(conf-set 'l-current-max 20)"));
+	assert(!REPL("(hfi-measure (set-duty 1) 0.1 0.2)"));
+	unsigned char size[]={0,7,255,248}, offset[]={0,0,0,0};
+	assert(bench_update(COMM_ERASE_NEW_APP,size,4) && bench_update(COMM_WRITE_NEW_APP_DATA,offset,388));
+	offset[1]=6;
+	assert(!bench_update(COMM_WRITE_NEW_APP_DATA,offset,5));
+	assert(!mcpwm_foc_bench_begin_update(false));
+	assert(bench_update(COMM_JUMP_TO_BOOTLOADER,NULL,0) && !bench_update(COMM_ERASE_BOOTLOADER,NULL,0));
+	for (int cmd=0;cmd<256;cmd++) {
+		bool ok=bench_packet(cmd,NULL,0);
+		assert(ok==(cmd==COMM_FW_VERSION || cmd==COMM_FW_INFO || cmd==COMM_GET_VALUES ||
+			cmd==COMM_GET_VALUES_SETUP || cmd==COMM_GET_MCCONF || cmd==COMM_GET_MCCONF_DEFAULT ||
+			cmd==COMM_GET_APPCONF || cmd==COMM_GET_APPCONF_DEFAULT || cmd==COMM_ALIVE));
+	}
+	cfg.l_in_current_min=-1; assert(!mcpwm_foc_diag_start(1,.4f,.5f)); cfg.l_in_current_min=0;
+	cfg.l_current_max=60; assert(!mcpwm_foc_diag_start(1,.4f,.5f)); cfg.l_current_max=5;
+	m_dccal_done=false; assert(!mcpwm_foc_diag_start(1,.4f,.5f)); m_dccal_done=true;
+	simulate(1.1f,1,HFI_DIAG_OK);
+	begin(); assert(!mcpwm_foc_bench_begin_update(true)); mcpwm_foc_bench_estop();
+	assert(!mcpwm_foc_bench_begin_update(true)); ended(HFI_DIAG_ABORT);
+	assert(!mcpwm_foc_diag_start(3,.4f,.5f)); bench_estop=false; // simulate power cycle
+	trace_info.errors=2; assert(!mcpwm_foc_diag_start(3,.4f,.5f)); trace_info.errors=0;
+	assert(mcpwm_foc_bench_begin_update(true) && !mcpwm_foc_diag_start(3,.4f,.5f));
+	puts("PASS: fixed profile, passive offsets, command filter, PWM stop, verification and update lock");
+	return 0;
+#endif
+	assert(!mcpwm_foc_diag_start(0,.4f,.5f));
+	assert(!mcpwm_foc_diag_start(1,20,60));
+	assert(!mcpwm_foc_diag_start(1,NAN,.5f));
+	assert(!mcpwm_foc_diag_start(1,.4f,INFINITY));
+	locked=true; assert(!mcpwm_foc_diag_start(1,.4f,.5f)); locked=false;
+	cfg.l_current_max_scale=0; assert(!mcpwm_foc_diag_start(1,.4f,.5f)); cfg.l_current_max_scale=.5f;
+	app.app_to_use=APP_PPM; assert(!mcpwm_foc_diag_start(1,.4f,.5f)); app.app_to_use=APP_UART;
+	m_motor_1.m_pll_speed=10; assert(!mcpwm_foc_diag_start(1,.4f,.5f)); m_motor_1.m_pll_speed=0;
+	// Channel 4 and the changing counter direction must not cause false failures.
+	hfi_tim1 check=trace_read_tim1(false,0);
+	assert(!check.errors);
+	check.ccmr1^=0x1000; assert(hfi_tim1_errors(&check,false,6720)==1);
+	check.ccmr1^=0x1000; check.ccmr2^=1; assert(hfi_tim1_errors(&check,false,6720)==1);
+	check.ccmr2^=1; check.ccer^=0x400; assert(hfi_tim1_errors(&check,false,6720)==2);
+	check.ccer^=0x400; check.bdtr^=0x8000; assert(hfi_tim1_errors(&check,false,6720)==4);
+	check.bdtr^=0x8000; check.cr1^=0x10; assert(!hfi_tim1_errors(&check,false,6720));
+	check.cr2=0; assert(hfi_tim1_errors(&check,false,6720)==8);
+	check.cr2=1; check.psc=1; assert(hfi_tim1_errors(&check,false,6720)==16);
+	regs.ARR--; assert(!mcpwm_foc_diag_start(1,.4f,.5f));
+	assert(mcpwm_foc_trace_tim1(0,0,&check) && check.errors==16);
+	regs.ARR++;
+	assert(mcpwm_foc_trace_tim1(0,0,&check) && !check.errors);
+	now=UINT32_MAX/TIM5_TICKS_PER_US-800; // hardware clock wraps mid-run
+	simulate(1.1f,1,HFI_DIAG_OK); assert(diag.flip);
+	simulate(1.2f,1,HFI_DIAG_OK); assert(!diag.flip);
+	simulate(1,0,HFI_DIAG_INVALID);
+	simulate(-1,1,HFI_DIAG_INVALID);
+	begin(); cfg.foc_sl_erpm_hfi=600; m_motor_1.m_speed_est_fast=80;
+	adc(0,0,1); ended(HFI_DIAG_INVALID);
+	cfg.foc_sl_erpm_hfi=3000; m_motor_1.m_speed_est_fast=0;
+	begin(); adc(3,2,1); ended(HFI_DIAG_OVERCURRENT);
+	begin(); adc(NAN,0,1); ended(HFI_DIAG_INVALID);
+	begin(); adc(0,0,1); adc(0,0,NAN); ended(HFI_DIAG_INVALID);
+	begin(); adc(0,0,1); mcpwm_foc_diag_abort(); ended(HFI_DIAG_ABORT);
+	begin(); fault=true; adc(0,0,1); fault=false; ended(HFI_DIAG_FAULT);
+	begin(); timed_out=true; adc(0,0,1); timed_out=false; ended(HFI_DIAG_FAULT);
+	begin(); kill=true; adc(0,0,1); kill=false; ended(HFI_DIAG_FAULT);
+	begin(); now+=10001; adc(0,0,1); ended(HFI_DIAG_TIMEOUT);
+	begin(); adc(0,0,1); now+=11000; watchdog(&m_motor_1); ended(HFI_DIAG_TIMEOUT);
+	begin(); diag.steps=125; adc(0,0,1); ended(HFI_DIAG_TIMEOUT);
+	begin(); adc(0,0,1); stop_pwm_hw(&m_motor_1); ended(HFI_DIAG_ABORT);
+	begin(); m_motor_1.m_iq_set=1; adc(0,0,1); ended(HFI_DIAG_ABORT);
+	begin(); adc(0,0,1); trace_info.written=0; adc(0,0,1); ended(HFI_DIAG_FAULT);
+	assert(trace_info.errors==32);
+	begin(); regs.BDTR=0; adc(0,0,1); regs.BDTR=0x8c38; adc(0,0,1); ended(HFI_DIAG_FAULT);
+	assert(trace_info.errors==4);
+	begin(); adc(0,0,1); mcpwm_foc_diag_abort();
+	regs.CCER|=4; now+=1001; watchdog(&m_motor_1); regs.CCER&=~4U;
+	assert(trace_info.errors==2 && trace_regs[3].errors==2);
+	now+=12000; watchdog(&m_motor_1); assert(trace_info.errors==(2|128));
+	m_motor_1.m_duty_next_set=true; now+=87000; watchdog(&m_motor_1);
+	m_motor_1.m_duty_next_set=false;
+	assert(!trace_info.pending && trace_info.errors==(2|64|128));
+	begin(); mcpwm_foc_diag_interrupt();
+	assert(!mcpwm_foc_diag_busy() && trace_info.errors==256 && trace_info.verified==-1);
+	assert(trace_info.count==0 && trace_info.first==-1 && !locks);
+	begin(); trace_info.count=trace_info.written=125; diag.steps=125;
+	adc(0,0,1); ended(HFI_DIAG_TIMEOUT);
+	assert(trace_info.count==126 && !trace_rows[125].controlled);
+	assert(cfg.foc_hfi_voltage_start==20 && cfg.foc_hfi_amb_current==60);
+	printf("PASS: %u one-shot runs stopped, no retries, configuration intact\n",stops);
+}

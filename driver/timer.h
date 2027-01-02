@@ -23,6 +23,8 @@
 #include <stdint.h>
 #include "stm32f4xx_conf.h"
 
+#define TIM5_TICKS_PER_US 14U
+
 void timer_init(void);
 static inline uint32_t timer_time_now(void) {
 	return TIM5->CNT;

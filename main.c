@@ -260,6 +260,10 @@ uint32_t main_calc_hw_crc(void) {
 // Check if HALL2 and SWCLK (PA14) are connected together. If they
 // are we reset the configuration.
 static bool should_reset_config(void) {
+#ifdef HW_HFI_BENCH
+	// Disable the physical configuration reset shortcut for the RAM-only profile.
+	return false;
+#endif
 	bool res = false;
 
 	PIN_CHECK();
@@ -349,6 +353,9 @@ int main(void) {
 
 	app_uartcomm_initialize();
 	app_configuration *appconf = mempools_alloc_appconf();
+#ifdef HW_HFI_BENCH
+	confgenerator_set_defaults_appconf(appconf);
+#else
 	if (cfg_reset) {
 		confgenerator_set_defaults_appconf(appconf);
 		conf_general_store_app_configuration(appconf);
@@ -356,6 +363,7 @@ int main(void) {
 		conf_general_read_app_configuration(appconf);
 	}
 
+#endif
 	app_uartcomm_start(UART_PORT_BUILTIN);
 	app_uartcomm_start(UART_PORT_EXTRA_HEADER);
 	app_set_configuration(appconf);
@@ -405,7 +413,7 @@ int main(void) {
 	palSetPad(BOOT_OK_GPIO, BOOT_OK_PIN);
 #endif
 
-#ifdef CAN_ENABLE
+#if defined(CAN_ENABLE) && !defined(HW_HFI_BENCH)
 	// Transmit a CAN boot-frame to notify other nodes on the bus about it.
 	if (appconf->can_mode == CAN_MODE_VESC) {
 		comm_can_transmit_eid(

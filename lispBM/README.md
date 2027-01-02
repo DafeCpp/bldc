@@ -1605,6 +1605,264 @@ Get FOC estimated motor inductance Henry. Only works while the first HFI is runn
 
 ---
 
+#### HW410 bench firmware
+
+Build **fw_410_bench** separately from fw_410. Verify hardware 410, VESC
+7.00, FW name HFI_BENCH and the commit of the clean image before use.
+The standard target still accepts traction commands. The bench target is
+specific to the two-shunt HW410 and the measured four-pole Surpass 2445 on
+3S. Never use it to drive a vehicle. Disconnect the receiver, UART peers
+and motor with power removed before any update. Verify recovery options
+and back up the original firmware identity, both settings and user code.
+
+Boot uses fixed RAM settings independently of saved settings and CRC.
+It skips EEPROM initialization and configuration writes. Firmware updates
+can still erase settings, LispBM storage and QML. Do not assume persistence.
+The profile uses ±5 A motor current, 5 A input, 0 A requested regeneration,
+±5000 eRPM, battery cutback at 10.5 V and cutoff at 9.9 V. HFI requires
+10.5–12.6 V and retains stricter speed interlocks. Sampled limits cannot
+bound physical peaks. A zero regen limit cannot prevent all reverse energy.
+
+The bench measures passive current offsets with PWM disabled. Time zero
+is the first initialized FOC ADC callback. After at least 4096 consecutive
+qualified settling samples it checks all 12500 samples in [2,3) s.
+Each sample requires idle TIM1 mode bits, no queued duty, a healthy driver,
+10.5–12.6 V and both raw readings within 64 counts of 2048. Each of 100
+blocks of 125 must have nonzero population variance at most 36 counts
+squared, including discarded blocks. One deviation strictly above 24
+counts in magnitude from a block mean discards that block for both
+channels. At most three nonadjacent blocks may be discarded, leaving
+at least 12125 pairs. Two excursions in one block (including both
+channels at one index), or a stuck channel masked by a spike, fail
+the window.
+Block means must span at most 3 counts per channel. If settling is
+incomplete at 2 s, a window check fails, or the sample count is wrong,
+HFI stays inhibited until reboot. No automatic retry.
+
+Use `python3 tests/hfi_diagnostic/bench_zero.py --commit <firmware-commit>`.
+ZC04 reports sums of retained pairs, peak statistics across all blocks,
+the number of exclusions, three zero-based block slots and both excluded
+sums. Flag bit 6 indicates a failed window. Legacy responses do not
+provide the retained denominator. Run the following from the repo root
+with the matching commit and a fresh output name per boot.
+
+- `python3 tests/hfi_diagnostic/bench_spikes.py --commit <firmware-commit> boot.json`
+  verifies excluded indices and sums against the independent event log.
+- `python3 tests/hfi_diagnostic/bench_drift.py --commit <firmware-commit> boot.csv`
+  compares the four 250 ms windows with retained plus excluded sums.
+
+Earlier measurements with the original timing follow.
+
+On Mini FSESC 4.20 with phases disconnected at 11.0 V, c8204fa reached
+4139 consecutive samples at most in the first 247691 attempts. There
+were 60 noise resets, 25 idle/driver rejects, 7 bus rejects and no
+range rejects. The done bit stayed clear. The two 2048 defaults were
+still in use. Across 1024 asynchronous USB snapshots the means were
+2049.00 and 2059.78 counts (sample standard deviations 3.84 and 3.42).
+These snapshots are neither consecutive ADC samples nor calibration
+constants.
+
+With the same disconnected motor and receiver at 11.0 V, build 08c0f47
+completed one passive calibration after 4640 ADC calls. The initial 25
+idle/driver and 7 bus rejects were followed by 4608 consecutive accepted
+samples with zero range or noise rejects. The measured offsets equalled
+1049270/512 and 1054715/512 counts. The two peak block variances were
+6.506 and 4.144 counts squared, mean spans 0.813 and 0.844 counts, and
+peak deviations 14.203 and 8.609 counts. All 512 later USB snapshots
+showed idle TIM1 mode bits. Raw means were 2048.676 and 2059.391 counts.
+The observations cover one boot, with no HFI or external gate probing.
+After restoring 6.06 default and the saved profile, a single reading
+of -1 eRPM at zero current cleared on recheck. After reset the offsets
+were 2048.351 and 2059.508, both current scales were zero and all
+non-calibration settings matched the backup.
+
+Only USB and UART (115200) are used. The packet filter accepts telemetry,
+configuration reads, COMM_ALIVE, the literal HFI calls documented below,
+and the tagged read batches from hfi_trace.py. Use a NUL-terminated REPL
+expression, single spaces, positive decimal arguments and no wrappers.
+Saved Lisp scripts do not start. No PPM, CAN, terminal, configuration writes
+or general Lisp expressions. A live heartbeat is required (1000 ms, no
+timeout brake). Ordinary drive commands and active braking are blocked
+even outside capture. A direct hfi-measure-abort or COMM_MOTOR_ESTOP
+inhibits starts until restart, including queued evaluations. Abort bypasses
+the REPL rate limit and returns no REPL value. A trace error also inhibits
+further starts. Keep an independent disconnect available.
+
+For rollback use the verified original **application** image for HW410 via
+direct USB and VESC Tool custom firmware, with CAN forwarding disabled.
+The filter accepts local application erase, ordinary data writes within
+the staging area and bootloader jump, in that order starting with erase.
+VESC Tool uses Heatshrink for the 524280-byte 6.06 image. Do not choose
+bootloader programming, raw LZO packets, CAN broadcast or alternate shunts.
+An update inhibits measurements until reboot. A working bootloader is
+required. After rollback verify firmware ID and both settings against the
+6.06 backup with the motor disconnected. Never write binary 6.06 settings
+to 7.00. For the trace reader use --commit with the bench build hash.
+
+#### hfi-measure (experimental HW410 fork)
+
+Bench only. This command energizes the motor. Zero commanded Iq cannot
+guarantee zero torque or zero movement. Secure the motor, isolate the drive
+and keep an independent power disconnect available. Use exclusive control.
+Do not run other motor commands, configuration changes or automatic scripts.
+
+```clj
+(hfi-measure sequence voltage current)
+(hfi-measure-result)
+(hfi-measure-abort)
+```
+
+The standard 410 build accepts one Coupled V0 (V5) D-axis Single Pulse
+request at a time. Use the previous sequence plus one (first is 1 after
+boot), 0.1–0.4 V injection and 0.1–0.5 A positive Id. These are experimental
+software bounds. A return value of `t` means accepted, `nil` means refused.
+There is no queue, automatic retry, flash write or transition to traction.
+Abort is idempotent. Ordinary motor commands and new measurements are blocked during the run
+and until the delayed TIM1 checks finish (normally another 100 ms).
+
+Requires an idle calibrated sensorless FOC motor below 50 eRPM, PWM off,
+25 kHz switching with V0 sampling, UART app, live timeout with zero brake,
+10.5–12.6 V inside the configured limits and FET temperature below 60 °C.
+MTPA, field weakening, audio and overrides must be off. Effective positive
+motor and input current limits must be enabled and at most 5 A. See
+`diag_safe` for gain, saliency, observer and speed checks. The command
+does not reset the timeout or enable a disabled current limit.
+
+The FOC loop commands Iq = 0 throughout. It uses 8 settling pairs, 16 pairs
+with positive Id and 16 reference pairs at zero Id, discarding the first
+two pairs in each measurement window. Nominal duration is 80 control steps
+(6.4 ms). Completion or failure stops PWM without waiting for LispBM.
+Software guards check 10 ms elapsed, 125 steps and sampled absolute phase
+current ≥ 5 A. The timer thread also checks for a stalled ADC. These checks
+cannot bound inter-sample peaks or guarantee shutdown during an MCU stall.
+
+The result is a snapshot of the last accepted request.
+
+```clj
+(sequence status elapsed-us steps pairs peak-A positive reference diff before after flip)
+```
+
+Status codes are 0 idle, 1 running, 2 complete, 3 aborted or external stop,
+4 timeout, 5 overcurrent, 6 invalid signal and 7 fault or lost interlock.
+Elapsed time is finalized at shutdown. The last six fields are nil unless
+complete. Peak uses two measured phases and the reconstructed third.
+Positive and reference are mean D-axis current differences in amperes.
+A reference below 0.01 A in magnitude or inconsistent signs invalidates the run.
+Standard `get-hfi-res` also exposes both means and (reference − positive) /
+reference on success. A positive diff after adding `foc_hfi_amb_tres` / 100
+indicates a flip. Both angles are electrical radians before and after the
+proposed correction. This estimate is diagnostic only.
+
+Run `python3 tests/hfi_diagnostic/run.py` from the repository root for the
+host simulation with a fake clock and PWM output.
+
+#### hfi-trace-info, hfi-trace-row and hfi-trace-tim1 (HW410 fork)
+
+Read-only. No call below starts PWM. Use the sequence returned by
+`hfi-measure-result`. The next accepted measurement replaces the trace.
+Read one row at a time to keep LispBM heap use low.
+
+```clj
+(hfi-trace-info)
+; (sequence rows writes snapshot-mask errors pending start first pulse-on pulse-off last stop verified)
+(hfi-trace-row sequence index)
+; (us ia ib ic id iq id-ref iq-ref angle injection write-us ccr1 ccr2 ccr3 pwm controlled)
+(hfi-trace-tim1 sequence slot)
+; (us errors ccmr1 ccmr2 ccer bdtr cr1 cr2 arr psc)
+```
+
+All times use TIM5 microseconds relative to request acceptance (0).
+Missing event times are -1. Info is nil before the first measurement.
+Start marks the PWM enable command. First and last mark delayed V7 compare
+writes. Pulse edges refer to the Id target. Stop follows the shutdown COM
+event. Verified marks the last observation, including failed checks.
+Use `pulse-off - pulse-on` for the target width. The span between the
+first and last writes excludes any time the last value remains effective.
+These are software timestamps, not physical gate or current durations.
+
+Read rows after shutdown, numbered from 0 to rows minus one (capacity 126).
+A stale sequence, unavailable row or missing snapshot returns nil. Currents
+are in A, angle in electrical radians. PWM is the software mode at sample
+entry (0 disabled, 1 enabled). When controlled is 0 only phase currents,
+entry mode and sample time are valid. Injection is the signed requested HFI
+voltage before vector limiting. Only use CCR values when write-us >= 0.
+Divide each by ARR for the compare ratio. HW410 maps TIM1 channels 1, 2, 3
+to SVM duties 1, 3, 2. At 12500 Hz expect 80 rows and 79 V7 writes for a
+complete measurement. The last sample shuts down before the next write.
+
+Snapshot bits 0 through 5 correspond to preflight, first V7 write, shutdown,
+then 1, 10 and 100 ms after shutdown. The timer thread records actual times.
+Preflight refuses unexpected TIM1 settings without replacing the old trace.
+Use `(hfi-trace-tim1 0 0)` for a live idle check before any request.
+This special read returns time 0 and is unavailable while running, during
+delayed checks or when FOC is uninitialized.
+For a normal pass require measurement status 2, pending nil, snapshot mask
+63, errors 0 and verified >= stop + 100000 (allow 1 us for timestamp reads).
+Read status separately even when errors is zero. After cancellation or a
+fault, check the stop and delayed snapshots independently of the HFI result.
+
+| Error bit value | Meaning |
+|---|---|
+| 1 | Unexpected channel mode or input selection |
+| 2 | Main or complementary enables or polarity mismatch |
+| 4 | Unexpected MOE, AOE, break enable or lock bits |
+| 8 | Unexpected timer mode, counter enable, update disable or CCPC |
+| 16 | Unexpected ARR or prescaler |
+| 32 | Missing or misordered V7 write or trace overflow |
+| 64 | Unexpected PWM, brake, running state or pending duty during verification |
+| 128 | Observation more than 2 ms late |
+| 256 | Configuration change or deinit interrupted verification |
+
+Errors accumulate across observations. Active capture errors abort at the
+next V0 check. Post-stop checks only report discrepancies. Normal shutdown
+keeps CEN and MOE set and forces OC1..3 inactive with complementary outputs
+disabled. Register snapshots cannot exclude a transient between observations
+or prove the state of the power switches. Confirm physical switching externally.
+
+##### Download the last trace over USB
+
+Use Python 3.10+ on macOS or Linux. No additional packages are needed.
+Finish the measurement and wait for verification before connecting the reader.
+Keep exclusive control of the bench and close VESC Tool and any other serial client.
+The script sends identification requests and fixed LispBM read expressions
+wrapped in print. It never requests motor control, a measurement, a configuration
+write or a timeout reset. The firmware can initialize LispBM on a REPL request
+and briefly pauses evaluation to submit expressions. Only use this on an idle
+controller with the diagnostic firmware and no other control scripts.
+
+Run from the root of the firmware repository.
+
+```sh
+python3 tests/hfi_diagnostic/hfi_trace.py --usb auto --out build/hfi-run-01
+python3 tests/hfi_diagnostic/hfi_trace.py --input build/hfi-run-01/capture.json --out build/hfi-replay-01
+```
+
+Auto requires exactly one cu.usbmodem or ttyACM device. Alternatively pass the
+USB CDC path. The default firmware check requires HW410 7.00 built from
+9e646dd4ceab62f40a1d8a1c775d498f3b5681f5. For a reviewed compatible rebuild
+supply its full 40-character hash with `--commit`. No firmware installation
+is needed for offline replay. Reading 80 samples takes about 14 seconds.
+The exporter checks the sequence and rereads the summary before saving.
+
+Each new directory contains capture.json, samples.csv, tim1.csv, trace.svg
+and report.json. Existing output directories are refused. Exit 0 means the
+complete trace passes the checks. Exit 1 preserves an unsuccessful measurement
+and lists failed checks. Exit 2 indicates a transport, input or file error.
+The independent tim1_shutdown verdict checks slots 2–5 even for an invalid
+polarity result. It cannot certify physical gate timing or rotor motion.
+
+The host expects 80 samples, 79 writes, 40 pairs, an Id target width of
+2560 ± 80 µs, adjacent FOC timestamps 40–120 µs apart and a first-to-last
+sample span of 6200–6440 µs. These timing tolerances are provisional.
+The report separates Id target duration, first-to-last V7 write span and
+enable-to-stop command interval. The requested Iq must remain zero. Measured
+Iq may be nonzero. The script checks signed injection, sampled current peak,
+response ratio, angle correction and register masks. It cannot validate the
+physical polarity or recover peaks between ADC samples.
+
+Run `python3 -B tests/hfi_diagnostic/test_hfi_trace.py` for a synthetic USB
+session over a pseudo-terminal, failure cases and offline export tests.
+
 #### get-hfi-res
 
 | Platforms | Firmware |

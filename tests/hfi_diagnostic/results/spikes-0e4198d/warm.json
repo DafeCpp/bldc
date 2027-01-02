@@ -1,0 +1,55 @@
+{
+  "header": [
+    12500,
+    0,
+    256,
+    0,
+    13998880,
+    1099,
+    1142,
+    14
+  ],
+  "status": {
+    "flags": 27,
+    "samples": 37500,
+    "count": 12500,
+    "peak": 12500,
+    "idle_fail": 25,
+    "bus_fail": 7,
+    "range_fail": 0,
+    "noise_fail": 0,
+    "last_a": 2051,
+    "last_b": 2062,
+    "last_mv": 11026,
+    "sum_a": 25608502,
+    "sum_b": 25743994,
+    "raw_a": 2052,
+    "raw_b": 2064,
+    "mv": 11007,
+    "ccer": 4369,
+    "ccmr1": 18504,
+    "ccmr2": 26696,
+    "max_variance": [
+      16.47998046875,
+      13.3759765625
+    ],
+    "mean_span": [
+      1.859375,
+      1.359375
+    ],
+    "max_deviation": [
+      14.921875,
+      12.75
+    ],
+    "offsets": [
+      2048.68017578125,
+      2059.51953125
+    ],
+    "done": true,
+    "idle_snapshot": true,
+    "failed": false,
+    "verified": true
+  },
+  "events": [],
+  "runs": []
+}

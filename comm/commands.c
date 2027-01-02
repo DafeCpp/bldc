@@ -30,6 +30,9 @@
 #include "hw.h"
 #include "mcpwm.h"
 #include "mcpwm_foc.h"
+#ifdef HW_HFI_BENCH
+#include "bench_filter.h"
+#endif
 #include "app.h"
 #include "timeout.h"
 #include "servo_dec.h"
@@ -206,6 +209,62 @@ void commands_process_packet(unsigned char *data, unsigned int len,
 	packet_id = data[0];
 	data++;
 	len--;
+
+#ifdef HW_HFI_BENCH
+	// Read-only bench status. Never dispatch custom data to user applications.
+	if (packet_id == COMM_CUSTOM_APP_DATA) {
+		if (reply_func == comm_usb_send_packet && len == 6 && !memcmp(data, "ZS01", 4)) {
+			uint32_t words[8];
+			if (!mcpwm_foc_bench_spike(data[4]*256U + data[5], words)) return;
+			unsigned char response[7 + sizeof(words)];
+			memcpy(response, data-1, 7);
+			int32_t pos = 7;
+			for (unsigned i = 0; i < 8; i++) buffer_append_uint32(response, words[i], &pos);
+			reply_func(response, pos);
+			return;
+		}
+		if (reply_func == comm_usb_send_packet && len == 5 && !memcmp(data, "ZD01", 4)) {
+			uint32_t words[BENCH_DRIFT_WORDS];
+			if (!mcpwm_foc_bench_drift(data[4], words)) return;
+			unsigned char response[6 + sizeof(words)] = {COMM_CUSTOM_APP_DATA, 'Z', 'D', '0', '1', data[4]};
+			int32_t pos = 6;
+			for (unsigned i = 0; i < BENCH_DRIFT_WORDS; i++) {
+				buffer_append_uint32(response, words[i], &pos);
+			}
+			reply_func(response, pos);
+			return;
+		}
+		if (reply_func == comm_usb_send_packet && len == 4 &&
+				(!memcmp(data, "ZC01", 4) || !memcmp(data, "ZC02", 4) || !memcmp(data, "ZC03", 4) ||
+				 !memcmp(data, "ZC04", 4))) {
+			uint32_t words[BENCH_ZERO_WORDS];
+			unsigned char response[5 + sizeof(words)] = {COMM_CUSTOM_APP_DATA, 'Z', 'C', '0', data[3]};
+			unsigned count = data[3] == '1' ? BENCH_ZERO_V1_WORDS :
+					(data[3] == '4' ? BENCH_ZERO_WORDS : BENCH_ZERO_V3_WORDS);
+			int32_t pos = 5;
+			mcpwm_foc_bench_zero_status(words);
+			for (unsigned i = 0; i < count; i++) {
+				buffer_append_uint32(response, words[i], &pos);
+			}
+			reply_func(response, pos);
+		}
+		return;
+	}
+	// Abort bypasses the REPL rate limit. An update inhibits all starts until reset.
+	if (packet_id == COMM_MOTOR_ESTOP || (packet_id == COMM_LISP_REPL_CMD &&
+			len == sizeof("(hfi-measure-abort)") && !memcmp(data, "(hfi-measure-abort)", len))) {
+		mcpwm_foc_bench_estop();
+		return;
+	}
+	if (bench_update(packet_id, data, len)) {
+		if (reply_func != comm_usb_send_packet || !mcpwm_foc_bench_begin_update(
+				packet_id == COMM_ERASE_NEW_APP)) return;
+	} else if (packet_id == COMM_LISP_REPL_CMD && mcpwm_foc_bench_updating()) {
+		return;
+	} else if (!bench_packet(packet_id, data, len)) {
+		return;
+	}
+#endif
 
 	// The NRF51 ESB implementation is treated like it has its own
 	// independent communication interface.

@@ -172,6 +172,10 @@ void mc_interface_init(bool reset_conf) {
 	memset((void*)&m_motor_2, 0, sizeof(motor_if_state_t));
 #endif
 
+#ifdef HW_HFI_BENCH
+	(void)reset_conf;
+	confgenerator_set_defaults_mcconf((mc_configuration*)&m_motor_1.m_conf);
+#else
 	if (reset_conf) {
 		confgenerator_set_defaults_mcconf((mc_configuration*)&m_motor_1.m_conf);
 		conf_general_store_mc_configuration((mc_configuration*)&m_motor_1.m_conf, false);
@@ -186,6 +190,7 @@ void mc_interface_init(bool reset_conf) {
 #endif
 	}
 
+#endif
 #ifdef HW_HAS_DUAL_MOTORS
 	m_motor_1.m_conf.motor_type = MOTOR_TYPE_FOC;
 	m_motor_2.m_conf.motor_type = MOTOR_TYPE_FOC;
@@ -318,6 +323,13 @@ const volatile mc_configuration* mc_interface_get_configuration(void) {
 }
 
 void mc_interface_set_configuration(mc_configuration *configuration) {
+#ifdef HW_HFI_BENCH
+	mcpwm_foc_diag_abort();
+	return;
+#endif
+#ifdef HW_HFI_DIAGNOSTIC
+	mcpwm_foc_diag_interrupt();
+#endif
 	volatile motor_if_state_t *motor = motor_now();
 
 #if defined HW_HAS_DUAL_PARALLEL
@@ -922,6 +934,10 @@ void mc_interface_brake_now(void) {
  * Disconnect the motor and let it turn freely.
  */
 void mc_interface_release_motor(void) {
+#ifdef HW_HFI_BENCH
+	mcpwm_foc_diag_abort();
+	return;
+#endif
 	if (mc_interface_try_input()) {
 		return;
 	}
@@ -1808,6 +1824,13 @@ void mc_interface_override_temp_motor(float temp) {
 
 // MC implementation functions
 
+#ifdef HW_HFI_BENCH
+bool mc_interface_bench_ready(void) {
+	return !motor_now()->m_ignore_iterations && !motor_now()->m_lock_enabled &&
+			motor_now()->m_conf.motor_type == MOTOR_TYPE_FOC && mcpwm_foc_init_done();
+}
+#endif
+
 /**
  * A helper function that should be called before sending commands to control
  * the motor. If the state is detecting, the detection will be stopped.
@@ -1817,6 +1840,14 @@ void mc_interface_override_temp_motor(float temp) {
  *
  */
 int mc_interface_try_input(void) {
+#ifdef HW_HFI_BENCH
+	return 1; // Even lock overrides must not authorize ordinary traction.
+#endif
+#ifdef HW_HFI_DIAGNOSTIC
+	if (mcpwm_foc_diag_busy()) {
+		return 1;
+	}
+#endif
 	// TODO: Remove this later
 	if (mc_interface_get_state() == MC_STATE_DETECTING) {
 		mcpwm_stop_pwm();

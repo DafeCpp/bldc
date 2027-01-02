@@ -1,0 +1,80 @@
+{
+  "header": [
+    12500,
+    1,
+    256,
+    0,
+    13998880,
+    1099,
+    1141,
+    14
+  ],
+  "status": {
+    "flags": 27,
+    "samples": 37500,
+    "count": 12500,
+    "peak": 12500,
+    "idle_fail": 28,
+    "bus_fail": 16,
+    "range_fail": 0,
+    "noise_fail": 0,
+    "last_a": 2049,
+    "last_b": 2061,
+    "last_mv": 10892,
+    "sum_a": 25349228,
+    "sum_b": 25480752,
+    "raw_a": 2049,
+    "raw_b": 2057,
+    "mv": 10878,
+    "ccer": 4369,
+    "ccmr1": 18504,
+    "ccmr2": 26696,
+    "max_variance": [
+      12.12255859375,
+      18.3662109375
+    ],
+    "mean_span": [
+      1.0,
+      0.875
+    ],
+    "max_deviation": [
+      15.203125,
+      40.59375
+    ],
+    "offsets": [
+      2048.42236328125,
+      2059.05078125
+    ],
+    "done": true,
+    "idle_snapshot": true,
+    "blocks": [
+      5
+    ],
+    "removed_a": 256016,
+    "removed_b": 257326,
+    "used": 12375,
+    "failed": false,
+    "verified": true
+  },
+  "events": [
+    {
+      "index": 725,
+      "ticks": 812000,
+      "us": 58000.0,
+      "a": 2038,
+      "b": 2018,
+      "da": -10.128,
+      "db": -40.608,
+      "sa": 256016,
+      "sb": 257326
+    }
+  ],
+  "runs": [
+    {
+      "first": 725,
+      "samples": 1,
+      "span_us": 0.0,
+      "peak": -40.608
+    }
+  ]
+}

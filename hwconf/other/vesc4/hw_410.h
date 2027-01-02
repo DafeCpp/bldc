@@ -85,6 +85,9 @@
 #endif
 #ifndef CURRENT_SHUNT_RES
 #define CURRENT_SHUNT_RES		0.001
+#ifndef DISABLE_HW_LIMITS
+#define HW_HFI_DIAGNOSTIC
+#endif
 #endif
 
 // Input voltage
